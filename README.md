@@ -77,8 +77,10 @@ All names, identifiers, VINs, addresses, contact details, and events in the seed
 
 - `src/domain/types.ts` — normalized domain contracts
 - `src/domain/rules.ts` — pure calculations and validation
+- `src/domain/operations.ts` — lifecycle, inventory, tire, battery, warranty, compliance, energy, and cost contracts
 - `src/data/seed.ts` — fictional demonstration state
 - `src/data/FleetContext.tsx` — local repository and mutation boundary
+- `src/services/` — operational policy services for planning, work, inspections, inventory, assignments, compliance, meters, lifecycle, fuel, and EV energy
 - `src/App.tsx` — routed feature views and shared UI
 - `src/App.css` — responsive visual system
 - `src/domain/rules.test.ts` — business-rule tests
