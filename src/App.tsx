@@ -80,6 +80,7 @@ import {
   ReservationsPage,
   TelematicsImportPage,
 } from "./features/PersistentWorkflows";
+import { EnterpriseOperationsPage } from "./pages/EnterpriseOperationsPage";
 import "./App.css";
 
 const titles: Record<string, { title: string; subtitle: string }> = {
@@ -167,6 +168,10 @@ const titles: Record<string, { title: string; subtitle: string }> = {
     title: "Notifications",
     subtitle: "Operational inbox, rules, audiences and delivery",
   },
+  "/enterprise-operations": {
+    title: "Enterprise operations",
+    subtitle: "Dispatch, claims, budgets, renewals and integrations",
+  },
   "/reminders": {
     title: "Reminders",
     subtitle: "Upcoming administrative and fleet tasks",
@@ -197,6 +202,11 @@ const nav = [
   { to: "/data-center", label: "Data center", icon: Database },
   { to: "/meter-import", label: "Meter import", icon: FileUp },
   { to: "/notifications", label: "Notifications", icon: Bell },
+  {
+    to: "/enterprise-operations",
+    label: "Enterprise operations",
+    icon: ShieldCheck,
+  },
   { to: "/access", label: "Roles & access", icon: UserCog },
   { to: "/reminders", label: "Reminders", icon: Bell },
   { to: "/settings", label: "Settings & audit", icon: Settings },
@@ -1456,6 +1466,10 @@ export default function App() {
           <Route path="/reservations" element={<ReservationsPage />} />
           <Route path="/meter-import" element={<TelematicsImportPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
+          <Route
+            path="/enterprise-operations"
+            element={<EnterpriseOperationsPage />}
+          />
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
