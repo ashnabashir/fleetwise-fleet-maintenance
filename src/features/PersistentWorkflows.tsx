@@ -659,6 +659,7 @@ const initialDrivers: DriverProfile[] = [
 export function ReservationsPage() {
   const { state: fleet } = useFleet();
   const { state, upsert } = useOperations();
+  const [renderedAt] = useState(() => Date.now());
   const drivers = state.drivers.length ? state.drivers : initialDrivers;
   const pools: VehiclePool[] = state.pools.length
     ? state.pools
@@ -1029,8 +1030,8 @@ export function ReservationsPage() {
                     pool,
                     fleet.vehicles,
                     state.reservations,
-                    today(),
-                    new Date(Date.now() + 3_600_000).toISOString(),
+                    new Date(renderedAt).toISOString(),
+                    new Date(renderedAt + 3_600_000).toISOString(),
                   ).map((vehicle) => (
                     <option key={vehicle.id} value={vehicle.id}>
                       {vehicleDisplayName(vehicle)}

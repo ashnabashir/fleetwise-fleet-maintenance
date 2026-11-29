@@ -587,5 +587,7 @@ export function useOperations() {
   return context;
 }
 
+// oxlint-disable-next-line react/only-export-components -- exported for reducer contract tests
 export const createEmptyOperationsState = emptyState;
+// oxlint-disable-next-line react/only-export-components -- exported for reducer contract tests
 export const reduceOperationsState = reducer;
