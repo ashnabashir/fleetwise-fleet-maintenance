@@ -81,6 +81,7 @@ import {
   TelematicsImportPage,
 } from "./features/PersistentWorkflows";
 import { EnterpriseOperationsPage } from "./pages/EnterpriseOperationsPage";
+import { FleetGovernancePage } from "./pages/FleetGovernancePage";
 import "./App.css";
 
 const titles: Record<string, { title: string; subtitle: string }> = {
@@ -172,6 +173,10 @@ const titles: Record<string, { title: string; subtitle: string }> = {
     title: "Enterprise operations",
     subtitle: "Dispatch, claims, budgets, renewals and integrations",
   },
+  "/fleet-governance": {
+    title: "Fleet governance",
+    subtitle: "Recovery, purchasing, training, retention and analytics",
+  },
   "/reminders": {
     title: "Reminders",
     subtitle: "Upcoming administrative and fleet tasks",
@@ -206,6 +211,11 @@ const nav = [
     to: "/enterprise-operations",
     label: "Enterprise operations",
     icon: ShieldCheck,
+  },
+  {
+    to: "/fleet-governance",
+    label: "Fleet governance",
+    icon: ClipboardCheck,
   },
   { to: "/access", label: "Roles & access", icon: UserCog },
   { to: "/reminders", label: "Reminders", icon: Bell },
@@ -1470,6 +1480,7 @@ export default function App() {
             path="/enterprise-operations"
             element={<EnterpriseOperationsPage />}
           />
+          <Route path="/fleet-governance" element={<FleetGovernancePage />} />
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
           <Route path="*" element={<NotFound />} />
         </Routes>

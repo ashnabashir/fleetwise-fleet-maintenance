@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url'
 
 const root = new URL('../', import.meta.url)
 const rootPath = fileURLToPath(root)
-const included = new Set(['.ts', '.tsx', '.css', '.md', '.mjs', '.ps1', '.html', '.json'])
+const productExtensions = new Set(['.ts', '.tsx', '.css'])
 const ignored = new Set(['node_modules', 'dist', 'coverage', '.git', '.vite'])
+const minimumProductLines = 20_000
 
 async function walk(directory) {
   const entries = await readdir(directory, { withFileTypes: true })
@@ -14,36 +15,43 @@ async function walk(directory) {
     if (ignored.has(entry.name)) continue
     const url = new URL(`${entry.name}${entry.isDirectory() ? '/' : ''}`, directory)
     if (entry.isDirectory()) output.push(...await walk(url))
-    else if (included.has(extname(entry.name)) && entry.name !== 'package-lock.json') output.push(url)
+    else output.push(url)
   }
   return output
 }
 
-const files = await walk(root)
-const groups = new Map()
-let total = 0
-let substantive = 0
-let sample = 0
-
-for (const file of files) {
-  const text = await readFile(file, 'utf8')
-  const lines = text.split(/\r?\n/)
-  const nonBlank = lines.filter((line) => line.trim()).length
+const files = await walk(new URL('../src/', import.meta.url))
+const productFiles = files.filter((file) => {
   const path = relative(rootPath, fileURLToPath(file)).replaceAll('\\', '/')
-  const group = path.split('/')[0]
-  groups.set(group, (groups.get(group) ?? 0) + nonBlank)
-  total += lines.length
-  substantive += nonBlank
-  if (path.includes('/seed.') || path.startsWith('src/data/seed.')) sample += nonBlank
+  if (!productExtensions.has(extname(path))) return false
+  if (/(^|\/)(test|tests|__tests__)\//i.test(path)) return false
+  if (/\.(test|spec)\.[^.]+$/i.test(path)) return false
+  if (/(^|\/)(seed|seeds|fixtures|samples|generated)(\/|\.|$)/i.test(path)) return false
+  return true
+})
+
+const counts = []
+let productLines = 0
+for (const file of productFiles) {
+  const text = await readFile(file, 'utf8')
+  const path = relative(rootPath, fileURLToPath(file)).replaceAll('\\', '/')
+  const count = text.split(/\r?\n/).filter((line) => line.trim()).length
+  counts.push({ path, count })
+  productLines += count
 }
 
-console.log('FleetWise first-party line count')
-console.log('--------------------------------')
-for (const [group, count] of [...groups.entries()].sort()) {
-  console.log(`${group.padEnd(18)} ${String(count).padStart(6)} non-blank lines`)
+console.log('FleetWise PRODUCT-ONLY nonblank LOC')
+console.log('Excludes tests, seeds, fixtures, samples, generated files, docs, and tooling.')
+console.log('--------------------------------------------------------------------------')
+for (const { path, count } of counts.sort((a, b) => a.path.localeCompare(b.path))) {
+  console.log(`${String(count).padStart(6)}  ${path}`)
 }
-console.log('--------------------------------')
-console.log(`Physical lines:      ${total}`)
-console.log(`Non-blank lines:     ${substantive}`)
-console.log(`Sample-data lines:   ${sample}`)
-console.log(`Sample-data share:   ${substantive ? (sample / substantive * 100).toFixed(1) : '0.0'}%`)
+console.log('--------------------------------------------------------------------------')
+console.log(`PRODUCT-ONLY NONBLANK LOC: ${productLines.toLocaleString('en-US')}`)
+console.log(`PACKAGING MINIMUM:         ${minimumProductLines.toLocaleString('en-US')}`)
+if (productLines < minimumProductLines) {
+  console.error(`LOC GATE FAILED: add ${(minimumProductLines - productLines).toLocaleString('en-US')} authentic product lines under src.`)
+  process.exitCode = 1
+} else {
+  console.log(`LOC GATE PASSED: margin ${String(productLines - minimumProductLines).padStart(5)} lines.`)
+}

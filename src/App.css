@@ -3181,3 +3181,165 @@ kbd {
     display: none;
   }
 }
+
+.governance-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.55rem;
+}
+.governance-tabs button {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #dfe7e4;
+  border-radius: 0.75rem;
+  color: #64746f;
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  gap: 0.55rem;
+  justify-content: flex-start;
+  min-height: 3rem;
+  padding: 0.65rem 0.8rem;
+  text-align: left;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.governance-tabs button:hover {
+  border-color: #178466;
+  color: #24352f;
+}
+.governance-tabs button.active {
+  background: #eef9f5;
+  border-color: #178466;
+  color: #116c53;
+}
+.governance-tabs svg {
+  flex: 0 0 auto;
+  height: 1.1rem;
+  width: 1.1rem;
+}
+.governance-panel .panel-header > div:first-child {
+  display: grid;
+  gap: 0.25rem;
+}
+.governance-panel .panel-header p {
+  margin: 0;
+}
+.governance-card-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+}
+.governance-card {
+  background: #fff;
+  border: 1px solid #dfe7e4;
+  border-radius: 0.85rem;
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+}
+.governance-card > header {
+  align-items: flex-start;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+}
+.governance-card > header > div {
+  display: grid;
+  gap: 0.2rem;
+}
+.governance-card > header span {
+  color: #64746f;
+  font-size: 0.82rem;
+}
+.governance-card dl {
+  display: grid;
+  gap: 0.7rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+.governance-card dl > div {
+  display: grid;
+  gap: 0.15rem;
+}
+.governance-card dt {
+  color: #64746f;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+}
+.governance-card dd {
+  font-size: 0.9rem;
+  font-weight: 650;
+  margin: 0;
+}
+.governance-card footer {
+  align-items: center;
+  border-top: 1px solid #dfe7e4;
+  display: flex;
+  gap: 0.5rem;
+  padding-top: 0.85rem;
+}
+.analytics-grid {
+  display: grid;
+  gap: 0.8rem;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+}
+.analytics-card {
+  background: #f7faf9;
+  border: 1px solid #dfe7e4;
+  border-radius: 0.8rem;
+  display: grid;
+  gap: 0.55rem;
+  padding: 1rem;
+}
+.analytics-card > span:first-child {
+  color: #64746f;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+.analytics-card > strong {
+  font-size: 1.45rem;
+}
+.analytics-card .badge {
+  justify-self: start;
+}
+.analytics-card small {
+  color: #64746f;
+}
+.governance-modal {
+  max-height: min(90vh, 760px);
+  overflow: auto;
+  width: min(680px, calc(100vw - 2rem));
+}
+.governance-modal fieldset {
+  border: 1px solid #dfe7e4;
+  border-radius: 0.75rem;
+  display: grid;
+  gap: 0.8rem;
+  margin: 0;
+  padding: 0.9rem;
+}
+.governance-modal legend {
+  color: #64746f;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0 0.4rem;
+  text-transform: uppercase;
+}
+@media (max-width: 720px) {
+  .governance-tabs {
+    display: flex;
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+  }
+  .governance-tabs button {
+    flex: 0 0 155px;
+  }
+  .governance-card dl {
+    grid-template-columns: 1fr;
+  }
+  .governance-modal {
+    width: calc(100vw - 1rem);
+  }
+}

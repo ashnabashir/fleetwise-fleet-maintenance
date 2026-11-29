@@ -14,8 +14,8 @@
     "loc": "node scripts/count-loc.mjs",
     "scan": "node scripts/scan-sensitive.mjs",
     "verify:repo": "node scripts/verify-repo.mjs",
-    "verify": "npm run lint && npm run typecheck && npm run test && npm run build && npm run scan && npm run verify:repo",
-    "package:submission": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-submission.ps1"
+    "verify": "npm run lint && npm run typecheck && npm run test && npm run build && npm run scan && npm run verify:repo && npm run loc",
+    "package:submission": "npm run loc && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-submission.ps1"
   },
   "dependencies": {
     "date-fns": "^4.4.0",
