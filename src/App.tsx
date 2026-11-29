@@ -33,6 +33,9 @@ import {
   Disc3,
   Database,
   UserCog,
+  CalendarRange,
+  FileUp,
+  History,
 } from "lucide-react";
 import {
   BrowserRouter,
@@ -71,6 +74,12 @@ import {
   MaintenanceControlPage,
   TiresPage,
 } from "./features/AdvancedPages";
+import {
+  AssetLifecyclePage,
+  NotificationsPage,
+  ReservationsPage,
+  TelematicsImportPage,
+} from "./features/PersistentWorkflows";
 import "./App.css";
 
 const titles: Record<string, { title: string; subtitle: string }> = {
@@ -142,6 +151,22 @@ const titles: Record<string, { title: string; subtitle: string }> = {
     title: "Roles & permissions",
     subtitle: "Local profiles and workflow access",
   },
+  "/asset-lifecycle": {
+    title: "Asset lifecycle",
+    subtitle: "Acquisition, depreciation, transitions and disposal",
+  },
+  "/reservations": {
+    title: "Pools & reservations",
+    subtitle: "Eligibility, availability, check-out and return",
+  },
+  "/meter-import": {
+    title: "Meter import",
+    subtitle: "Map, validate, correct and commit telematics readings",
+  },
+  "/notifications": {
+    title: "Notifications",
+    subtitle: "Operational inbox, rules, audiences and delivery",
+  },
   "/reminders": {
     title: "Reminders",
     subtitle: "Upcoming administrative and fleet tasks",
@@ -155,6 +180,8 @@ const titles: Record<string, { title: string; subtitle: string }> = {
 const nav = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/vehicles", label: "Vehicles", icon: Truck },
+  { to: "/asset-lifecycle", label: "Asset lifecycle", icon: History },
+  { to: "/reservations", label: "Pools & reservations", icon: CalendarRange },
   { to: "/schedules", label: "Schedules", icon: CalendarClock },
   { to: "/inspections", label: "Inspections", icon: ClipboardCheck },
   { to: "/work-orders", label: "Work orders", icon: Wrench },
@@ -168,6 +195,8 @@ const nav = [
   { to: "/energy", label: "Energy controls", icon: Zap },
   { to: "/reports", label: "Reports", icon: ChartNoAxesCombined },
   { to: "/data-center", label: "Data center", icon: Database },
+  { to: "/meter-import", label: "Meter import", icon: FileUp },
+  { to: "/notifications", label: "Notifications", icon: Bell },
   { to: "/access", label: "Roles & access", icon: UserCog },
   { to: "/reminders", label: "Reminders", icon: Bell },
   { to: "/settings", label: "Settings & audit", icon: Settings },
@@ -1423,6 +1452,10 @@ export default function App() {
           />
           <Route path="/data-center" element={<DataCenterPage />} />
           <Route path="/access" element={<AccessPage />} />
+          <Route path="/asset-lifecycle" element={<AssetLifecyclePage />} />
+          <Route path="/reservations" element={<ReservationsPage />} />
+          <Route path="/meter-import" element={<TelematicsImportPage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
