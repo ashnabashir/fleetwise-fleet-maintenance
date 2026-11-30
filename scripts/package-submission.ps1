@@ -1,10 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Parent = Split-Path $Repo -Parent
-$Stage = Join-Path $Parent '.fleetwise-package-stage'
+$Stage = Join-Path ([IO.Path]::GetTempPath()) ("fleetwise-package-" + [guid]::NewGuid().ToString('N'))
 $Zip = Join-Path $Parent 'fleetwise-submission.zip'
 
-if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 if (Test-Path $Zip) { Remove-Item $Zip -Force }
 
 New-Item -ItemType Directory -Path $Stage | Out-Null
@@ -40,5 +39,12 @@ try {
   $Size = [Math]::Round($archiveBytes / 1MB, 2)
   Write-Host "Created $Zip ($Size MB compressed; $([Math]::Round($expandedBytes / 1MB, 2)) MB expanded), including .git and excluding dependencies/build output."
 } finally {
-  if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+  for ($attempt = 1; (Test-Path $Stage) -and $attempt -le 5; $attempt++) {
+    try {
+      Remove-Item $Stage -Recurse -Force -ErrorAction Stop
+    } catch {
+      if ($attempt -eq 5) { throw }
+      Start-Sleep -Milliseconds 500
+    }
+  }
 }
