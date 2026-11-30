@@ -32,13 +32,13 @@ import type { AssetLifecycleEvent, ImportBatch } from "../domain/operations";
 import { money, shortDate, vehicleDisplayName } from "../domain/rules";
 import type { Vehicle } from "../domain/types";
 import type {
-  DriverProfile,
   VehiclePool,
   VehicleReservation,
 } from "../services/assignmentService";
 import {
   availablePoolVehicles,
   checkoutReservation,
+  DEMO_DRIVER_PROFILES,
   driverEligibility,
   returnReservation,
   validateReservation,
@@ -627,40 +627,11 @@ export function AssetLifecyclePage() {
   );
 }
 
-const initialDrivers: DriverProfile[] = [
-  {
-    id: "driver-a",
-    employeeNumber: "E-100",
-    displayName: "Driver A",
-    status: "active",
-    homeDepartment: "Operations",
-    licenseNumberMasked: "*****1234",
-    licenseClass: "C",
-    licenseExpiresAt: "2027-04-14",
-    endorsements: [],
-    restrictions: [],
-    hiredAt: "2021-02-01",
-  },
-  {
-    id: "driver-b",
-    employeeNumber: "E-104",
-    displayName: "Driver B",
-    status: "active",
-    homeDepartment: "Freight",
-    licenseNumberMasked: "*****9472",
-    licenseClass: "A",
-    licenseExpiresAt: "2027-01-08",
-    endorsements: ["Air brakes"],
-    restrictions: [],
-    hiredAt: "2020-06-11",
-  },
-];
-
 export function ReservationsPage() {
   const { state: fleet } = useFleet();
   const { state, upsert } = useOperations();
   const [renderedAt] = useState(() => Date.now());
-  const drivers = state.drivers.length ? state.drivers : initialDrivers;
+  const drivers = state.drivers.length ? state.drivers : DEMO_DRIVER_PROFILES;
   const pools: VehiclePool[] = state.pools.length
     ? state.pools
     : [

@@ -6,6 +6,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import "./EnterpriseOperationsPage.css";
 import {
   AlertCircle,
   ArrowRight,
@@ -42,20 +43,31 @@ import {
 import type { ComplianceDocument, CostLedgerEntry } from "../domain/operations";
 import { money, shortDate, vehicleDisplayName } from "../domain/rules";
 import type { Id, Priority, Vehicle } from "../domain/types";
+import { DEMO_DRIVER_PROFILES } from "../services/assignmentService";
 import {
   allocateCost,
+  analyzeDispatchPerformance,
+  applyDispatchPlan,
   assessPolicyCoverage,
   assignDispatch,
   budgetPosition,
   claimNetCost,
+  closeOutDispatch,
   completeRenewal,
+  createDispatchPlan,
+  dispatchPlanToCsv,
+  dispatchPerformanceToCsv,
   finishIntegrationRun,
   planRenewals,
   transitionClaim,
   validateDispatchAssignment,
+  validateDispatchCompletion,
   type AllocatedCost,
   type AllocationRule,
   type DispatchJob,
+  type DispatchCompletionInput,
+  type DispatchPerformanceSummary,
+  type DispatchPlanningPolicy,
   type InsuranceClaim,
   type InsurancePolicy,
   type IntegrationEndpoint,
@@ -74,6 +86,7 @@ type Notice = {
 type PageState = {
   version: 1;
   jobs: DispatchJob[];
+  dispatchPlanning: DispatchPlanningPolicy;
   policies: InsurancePolicy[];
   claims: InsuranceClaim[];
   rules: AllocationRule[];
@@ -88,6 +101,11 @@ const STORAGE_KEY = "fleetwise.enterprise-operations.v1";
 const emptyPageState = (): PageState => ({
   version: 1,
   jobs: [],
+  dispatchPlanning: {
+    turnaroundMinutes: 45,
+    maxDriverDutyHours: 10,
+    vehicleCapacitiesKg: {},
+  },
   policies: [],
   claims: [],
   rules: [],
@@ -115,7 +133,37 @@ function loadPageState(): PageState {
     ) {
       return emptyPageState();
     }
-    return parsed as PageState;
+    const savedPolicy = parsed.dispatchPlanning;
+    const capacities = Object.fromEntries(
+      Object.entries(savedPolicy?.vehicleCapacitiesKg ?? {}).filter(
+        ([vehicleId, capacity]) =>
+          vehicleId.trim() &&
+          Number.isFinite(capacity) &&
+          capacity > 0,
+      ),
+    ) as Record<Id, number>;
+    const savedTurnaroundMinutes = savedPolicy?.turnaroundMinutes;
+    const savedMaxDriverDutyHours = savedPolicy?.maxDriverDutyHours;
+    return {
+      ...(parsed as PageState),
+      dispatchPlanning: {
+        turnaroundMinutes:
+          typeof savedTurnaroundMinutes === "number" &&
+          Number.isInteger(savedTurnaroundMinutes) &&
+          savedTurnaroundMinutes >= 0 &&
+          savedTurnaroundMinutes <= 240
+            ? savedTurnaroundMinutes
+            : 45,
+        maxDriverDutyHours:
+          typeof savedMaxDriverDutyHours === "number" &&
+          Number.isFinite(savedMaxDriverDutyHours) &&
+          savedMaxDriverDutyHours >= 1 &&
+          savedMaxDriverDutyHours <= 16
+            ? savedMaxDriverDutyHours
+            : 10,
+        vehicleCapacitiesKg: capacities,
+      },
+    };
   } catch {
     return emptyPageState();
   }
@@ -412,13 +460,19 @@ function DispatchWorkspace({
   jobs,
   vehicles,
   drivers,
+  planningPolicy,
+  onPlanningPolicy,
   onSave,
   onAssign,
   onStatus,
+  onApplyPlan,
+  onCloseout,
 }: {
   jobs: DispatchJob[];
   vehicles: Vehicle[];
   drivers: ReturnType<typeof useOperations>["state"]["drivers"];
+  planningPolicy: DispatchPlanningPolicy;
+  onPlanningPolicy: (policy: DispatchPlanningPolicy) => void;
   onSave: (job: DispatchJob) => void;
   onAssign: (
     jobId: Id,
@@ -427,6 +481,18 @@ function DispatchWorkspace({
     capacityKg?: number,
   ) => string | undefined;
   onStatus: (jobId: Id, status: DispatchJob["status"]) => void;
+  onApplyPlan: (
+    proposals: Array<{ jobId: Id; vehicleId: Id; driverId: Id }>,
+    policy: DispatchPlanningPolicy,
+  ) => string | undefined;
+  onCloseout: (
+    jobId: Id,
+    input: DispatchCompletionInput,
+  ) => {
+    errors: string[];
+    warnings: string[];
+    completed: boolean;
+  };
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("open");
@@ -434,6 +500,19 @@ function DispatchWorkspace({
   const [showCreate, setShowCreate] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [assignmentErrors, setAssignmentErrors] = useState<string[]>([]);
+  const [planningDate, setPlanningDate] = useState(
+    new Date().toISOString().slice(0, 10),
+  );
+  const [plan, setPlan] = useState<ReturnType<typeof createDispatchPlan>>();
+  const [selectedProposalIds, setSelectedProposalIds] = useState<Set<Id>>(
+    new Set(),
+  );
+  const [candidateIndexes, setCandidateIndexes] = useState<
+    Record<Id, number>
+  >({});
+  const [planningError, setPlanningError] = useState<string>();
+  const [closeoutErrors, setCloseoutErrors] = useState<string[]>([]);
+  const [closeoutWarnings, setCloseoutWarnings] = useState<string[]>([]);
   const selected = jobs.find((job) => job.id === selectedId);
   const visible = jobs
     .filter((job) => {
@@ -451,6 +530,78 @@ function DispatchWorkspace({
   useEffect(() => {
     if (!selectedId && jobs[0]) setSelectedId(jobs[0].id);
   }, [jobs, selectedId]);
+
+  useEffect(() => {
+    setPlan(undefined);
+    setSelectedProposalIds(new Set());
+    setCandidateIndexes({});
+  }, [jobs, vehicles, drivers]);
+
+  const updatePlanningPolicy = (patch: Partial<DispatchPlanningPolicy>) => {
+    onPlanningPolicy({ ...planningPolicy, ...patch });
+    setPlan(undefined);
+    setPlanningError(undefined);
+  };
+
+  const generatePlan = () => {
+    try {
+      const nextPlan = createDispatchPlan(jobs, vehicles, drivers, {
+        date: planningDate,
+        turnaroundMinutes: planningPolicy.turnaroundMinutes,
+        maxDriverDutyHours: planningPolicy.maxDriverDutyHours,
+        vehicleCapacitiesKg: planningPolicy.vehicleCapacitiesKg,
+      });
+      setPlan(nextPlan);
+      setSelectedProposalIds(
+        new Set(nextPlan.proposals.map((proposal) => proposal.jobId)),
+      );
+      setCandidateIndexes({});
+      setPlanningError(undefined);
+    } catch (error) {
+      setPlan(undefined);
+      setPlanningError(
+        error instanceof Error ? error.message : "Could not generate dispatch plan.",
+      );
+    }
+  };
+
+  const applySelectedPlan = () => {
+    if (!plan) return;
+    const proposals = plan.rows.flatMap((row) => {
+      if (!selectedProposalIds.has(row.jobId)) return [];
+      const pairing = row.candidates[candidateIndexes[row.jobId] ?? 0];
+      return pairing
+        ? [{ jobId: row.jobId, vehicleId: pairing.vehicleId, driverId: pairing.driverId }]
+        : [];
+    });
+    if (!proposals.length) {
+      setPlanningError("Select at least one recommended assignment to apply.");
+      return;
+    }
+    const error = onApplyPlan(proposals, plan.policy);
+    if (error) {
+      setPlanningError(error);
+      return;
+    }
+    setPlan(undefined);
+    setSelectedProposalIds(new Set());
+    setPlanningError(undefined);
+  };
+
+  const downloadPlan = () => {
+    if (!plan) return;
+    const file = new Blob([dispatchPlanToCsv(plan, vehicles, drivers)], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `fleetwise-dispatch-plan-${plan.date}.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
 
   const createJob = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -535,6 +686,29 @@ function DispatchWorkspace({
       capacity || undefined,
     );
     setAssignmentErrors(error ? [error] : []);
+  };
+
+  const submitCloseout = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selected) return;
+    const data = new FormData(event.currentTarget);
+    const arrivalValue = String(data.get("actualArrivalAt") ?? "");
+    const arrivalMs = Date.parse(arrivalValue);
+    const result = onCloseout(selected.id, {
+      actualArrivalAt: Number.isFinite(arrivalMs)
+        ? new Date(arrivalMs).toISOString()
+        : arrivalValue,
+      actualDistanceKm: amount(data.get("actualDistanceKm")),
+      fuelUsedLitres:
+        String(data.get("fuelUsedLitres") ?? "").trim() === ""
+          ? undefined
+          : amount(data.get("fuelUsedLitres")),
+      outcome: String(data.get("outcome")) as DispatchCompletionInput["outcome"],
+      exceptionNotes: String(data.get("exceptionNotes") ?? ""),
+    });
+    setCloseoutErrors(result.errors);
+    setCloseoutWarnings(result.errors.length ? [] : result.warnings);
+    if (result.completed) event.currentTarget.reset();
   };
 
   const previewVehicle = vehicles.find(
@@ -707,6 +881,24 @@ function DispatchWorkspace({
                 </div>
               </div>
               {selected.notes ? <p>{selected.notes}</p> : null}
+              {selected.completion ? (
+                <div className="dispatch-closeout-summary">
+                  <strong>Trip close-out</strong>
+                  <span>
+                    {labelize(selected.completion.outcome)} ·{" "}
+                    {selected.completion.actualDistanceKm.toLocaleString()} actual km
+                    {selected.completion.fuelUsedLitres !== undefined
+                      ? ` · ${selected.completion.fuelUsedLitres.toLocaleString()} L fuel`
+                      : ""}
+                  </span>
+                  <small>
+                    Arrived {new Date(selected.completion.actualArrivalAt).toLocaleString()}
+                    {selected.completion.exceptionNotes
+                      ? ` · ${selected.completion.exceptionNotes}`
+                      : ""}
+                  </small>
+                </div>
+              ) : null}
               {selected.status === "unassigned" ? (
                 <form onSubmit={submitAssignment}>
                   <ErrorSummary errors={assignmentErrors} />
@@ -768,16 +960,6 @@ function DispatchWorkspace({
                       Mark en route
                     </button>
                   ) : null}
-                  {selected.status === "en-route" ? (
-                    <button
-                      type="button"
-                      className="button primary"
-                      onClick={() => onStatus(selected.id, "completed")}
-                    >
-                      <Check size={16} />
-                      Complete dispatch
-                    </button>
-                  ) : null}
                   {!["completed", "cancelled"].includes(selected.status) ? (
                     <button
                       type="button"
@@ -789,6 +971,84 @@ function DispatchWorkspace({
                   ) : null}
                 </div>
               )}
+              {selected.status === "en-route" ? (
+                <form
+                  key={`closeout-${selected.id}`}
+                  className="workflow-form dispatch-closeout-form"
+                  onSubmit={submitCloseout}
+                >
+                  <div>
+                    <strong>Record trip close-out</strong>
+                    <p>Capture actual arrival, distance, fuel, and delivery outcome.</p>
+                  </div>
+                  <ErrorSummary errors={closeoutErrors} />
+                  {closeoutWarnings.length ? (
+                    <div className="banner warning" role="status">
+                      <AlertCircle size={17} />
+                      <div>
+                        <strong>Review before closing</strong>
+                        <ul>
+                          {closeoutWarnings.map((warning) => (
+                            <li key={warning}>{warning}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  ) : null}
+                  <div className="workflow-form-grid">
+                    <Field label="Actual arrival">
+                      <input
+                        name="actualArrivalAt"
+                        type="datetime-local"
+                        defaultValue={localInputValue()}
+                        required
+                      />
+                    </Field>
+                    <Field label="Actual distance" hint="km">
+                      <input
+                        name="actualDistanceKm"
+                        type="number"
+                        min="0.1"
+                        step="0.1"
+                        defaultValue={selected.distanceKm}
+                        required
+                      />
+                    </Field>
+                    <Field label="Fuel used" hint="Litres; optional">
+                      <input
+                        name="fuelUsedLitres"
+                        type="number"
+                        min="0"
+                        step="0.1"
+                        placeholder="Optional"
+                      />
+                    </Field>
+                    <Field label="Delivery outcome">
+                      <select name="outcome" defaultValue="delivered">
+                        <option value="delivered">Delivered</option>
+                        <option value="partial">Partially delivered</option>
+                        <option value="failed">Failed delivery</option>
+                      </select>
+                    </Field>
+                    <Field
+                      label="Exception notes"
+                      hint="Required for partial or failed deliveries; 500 characters max"
+                    >
+                      <textarea
+                        name="exceptionNotes"
+                        maxLength={500}
+                        rows={3}
+                      />
+                    </Field>
+                  </div>
+                  <footer>
+                    <button className="button primary">
+                      <Check size={16} />
+                      Validate and close trip
+                    </button>
+                  </footer>
+                </form>
+              ) : null}
             </div>
           ) : (
             <EmptyState
@@ -799,6 +1059,265 @@ function DispatchWorkspace({
           )}
         </Panel>
       </div>
+      <section className="dispatch-planner" aria-label="Dispatch readiness planner">
+        <Panel
+          title="Dispatch readiness planner"
+          note="Rank eligible vehicle and driver pairings before committing assignments."
+        >
+          <div className="dispatch-planner-controls">
+            <Field label="Planning date">
+              <input
+                type="date"
+                value={planningDate}
+                onChange={(event) => {
+                  setPlanningDate(event.target.value);
+                  setPlan(undefined);
+                  setPlanningError(undefined);
+                }}
+              />
+            </Field>
+            <Field
+              label="Vehicle turnaround"
+              hint="Buffer between jobs on the same asset"
+            >
+              <input
+                type="number"
+                min="0"
+                max="240"
+                step="5"
+                value={planningPolicy.turnaroundMinutes}
+                onChange={(event) =>
+                  updatePlanningPolicy({
+                    turnaroundMinutes: Number(event.target.value),
+                  })
+                }
+              />
+            </Field>
+            <Field
+              label="Daily driver duty limit"
+              hint="Scheduled dispatch time per UTC calendar day"
+            >
+              <input
+                type="number"
+                min="1"
+                max="16"
+                step="0.5"
+                value={planningPolicy.maxDriverDutyHours}
+                onChange={(event) =>
+                  updatePlanningPolicy({
+                    maxDriverDutyHours: Number(event.target.value),
+                  })
+                }
+              />
+            </Field>
+          </div>
+          <div className="dispatch-capacity-list">
+            <div>
+              <strong>Vehicle payload capacities</strong>
+              <p>Required for recommending any job with a declared payload.</p>
+            </div>
+            {vehicles.filter((vehicle) => vehicle.status === "active").length ? (
+              <div className="dispatch-capacity-grid">
+                {vehicles
+                  .filter((vehicle) => vehicle.status === "active")
+                  .map((vehicle) => (
+                    <Field
+                      key={vehicle.id}
+                      label={`${vehicle.unitNumber} · ${labelize(vehicle.type)}`}
+                    >
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={
+                          planningPolicy.vehicleCapacitiesKg[vehicle.id] ?? ""
+                        }
+                        placeholder="Capacity in kg"
+                        onChange={(event) => {
+                          const value = Number(event.target.value);
+                          const capacities = {
+                            ...planningPolicy.vehicleCapacitiesKg,
+                          };
+                          if (event.target.value && Number.isFinite(value) && value > 0) {
+                            capacities[vehicle.id] = value;
+                          } else {
+                            delete capacities[vehicle.id];
+                          }
+                          updatePlanningPolicy({
+                            vehicleCapacitiesKg: capacities,
+                          });
+                        }}
+                      />
+                    </Field>
+                  ))}
+              </div>
+            ) : (
+              <p>No active vehicles are available for planning.</p>
+            )}
+          </div>
+          <ErrorSummary errors={planningError ? [planningError] : []} />
+          <div className="dispatch-planner-actions">
+            <button type="button" className="button primary" onClick={generatePlan}>
+              <RefreshCcw size={16} />
+              Generate reviewable plan
+            </button>
+            {plan ? (
+              <>
+                <button type="button" className="button" onClick={downloadPlan}>
+                  <FileText size={16} />
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={applySelectedPlan}
+                  disabled={!selectedProposalIds.size}
+                >
+                  <Check size={16} />
+                  Apply selected ({selectedProposalIds.size})
+                </button>
+              </>
+            ) : null}
+          </div>
+          {plan ? (
+            <div className="dispatch-plan-results">
+              <div className="dispatch-plan-summary">
+                <SummaryCard
+                  icon={<Route />}
+                  label="Reviewed"
+                  value={plan.summary.jobsReviewed}
+                  note="Unassigned jobs on the planning date"
+                />
+                <SummaryCard
+                  icon={<Check />}
+                  label="Pairings proposed"
+                  value={plan.summary.jobsProposed}
+                  note={`${plan.summary.jobsBlocked} job${plan.summary.jobsBlocked === 1 ? "" : "s"} blocked by readiness rules`}
+                  tone={plan.summary.jobsBlocked ? "amber" : "green"}
+                />
+                <SummaryCard
+                  icon={<Truck />}
+                  label="Proposed distance"
+                  value={`${plan.summary.proposedDistanceKm.toLocaleString()} km`}
+                  note={`${plan.summary.proposedPayloadKg.toLocaleString()} kg payload`}
+                />
+                <SummaryCard
+                  icon={<CalendarClock />}
+                  label="Estimated duty"
+                  value={`${plan.summary.estimatedDutyHours.toFixed(1)} h`}
+                  note="Sum of proposed job windows"
+                />
+              </div>
+              {plan.rows.length ? (
+                <div className="dispatch-plan-table-wrap">
+                  <table className="dispatch-plan-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Apply</th>
+                        <th scope="col">Dispatch</th>
+                        <th scope="col">Start</th>
+                        <th scope="col">Priority</th>
+                        <th scope="col">Recommended pairing</th>
+                        <th scope="col">Readiness</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {plan.rows.map((row) => {
+                        const pairing =
+                          row.candidates[candidateIndexes[row.jobId] ?? 0];
+                        const chosen = selectedProposalIds.has(row.jobId);
+                        return (
+                          <tr key={row.jobId}>
+                            <td>
+                              <input
+                                aria-label={`Include ${row.reference} in plan`}
+                                type="checkbox"
+                                disabled={!row.candidates.length}
+                                checked={chosen}
+                                onChange={(event) =>
+                                  setSelectedProposalIds((current) => {
+                                    const next = new Set(current);
+                                    if (event.target.checked) next.add(row.jobId);
+                                    else next.delete(row.jobId);
+                                    return next;
+                                  })
+                                }
+                              />
+                            </td>
+                            <td>
+                              <strong>{row.reference}</strong>
+                              {row.candidates.length > 1 ? (
+                                <small>
+                                  {row.candidates.length - 1} alternative
+                                  {row.candidates.length === 2 ? "" : "s"}
+                                </small>
+                              ) : null}
+                            </td>
+                            <td>{new Date(row.startsAt).toLocaleString()}</td>
+                            <td><Pill value={row.priority} /></td>
+                            <td>
+                              {pairing ? (
+                                <select
+                                  aria-label={`Pairing for ${row.reference}`}
+                                  value={candidateIndexes[row.jobId] ?? 0}
+                                  onChange={(event) =>
+                                    setCandidateIndexes((current) => ({
+                                      ...current,
+                                      [row.jobId]: Number(event.target.value),
+                                    }))
+                                  }
+                                >
+                                  {row.candidates.map((candidate, index) => {
+                                    const candidateVehicle = vehicles.find(
+                                      (vehicle) => vehicle.id === candidate.vehicleId,
+                                    );
+                                    const candidateDriver = drivers.find(
+                                      (driver) => driver.id === candidate.driverId,
+                                    );
+                                    return (
+                                      <option key={`${candidate.vehicleId}:${candidate.driverId}`} value={index}>
+                                        {candidateVehicle?.unitNumber ?? "Vehicle"} ·{" "}
+                                        {candidateDriver?.displayName ?? "Driver"} ·{" "}
+                                        {candidate.driverLoadHours.toFixed(1)}h load
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              ) : (
+                                <span>—</span>
+                              )}
+                            </td>
+                            <td>
+                              {pairing ? (
+                                <Pill value="ready" />
+                              ) : (
+                                <details>
+                                  <summary>{row.blockers.length} blocker(s)</summary>
+                                  <ul>
+                                    {row.blockers.map((blocker) => (
+                                      <li key={blocker}>{blocker}</li>
+                                    ))}
+                                  </ul>
+                                </details>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <EmptyState
+                  icon={<CalendarClock />}
+                  title="No unassigned dispatches for this date"
+                  detail="Change the planning date or create a dispatch job for that day."
+                />
+              )}
+            </div>
+          ) : null}
+        </Panel>
+      </section>
       {showCreate ? (
         <Modal
           title="Create dispatch job"
@@ -898,6 +1417,209 @@ function DispatchWorkspace({
         </Modal>
       ) : null}
     </>
+  );
+}
+
+function DispatchPerformancePanel({
+  jobs,
+  drivers,
+}: {
+  jobs: DispatchJob[];
+  drivers: ReturnType<typeof useOperations>["state"]["drivers"];
+}) {
+  const endDate = new Date().toISOString().slice(0, 10);
+  const startDate = new Date(Date.now() - 29 * 24 * 60 * 60_000)
+    .toISOString()
+    .slice(0, 10);
+  const [from, setFrom] = useState(startDate);
+  const [to, setTo] = useState(endDate);
+  const [report, setReport] = useState<DispatchPerformanceSummary>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    setReport(undefined);
+  }, [jobs]);
+
+  const generateReport = () => {
+    try {
+      setReport(analyzeDispatchPerformance(jobs, { from, to }));
+      setError(undefined);
+    } catch (reason) {
+      setReport(undefined);
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not generate dispatch performance report.",
+      );
+    }
+  };
+
+  const downloadReport = () => {
+    if (!report) return;
+    const file = new Blob([dispatchPerformanceToCsv(report)], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `fleetwise-dispatch-performance-${report.period.from}-to-${report.period.to}.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
+  const driverName = (driverId: Id) =>
+    drivers.find((driver) => driver.id === driverId)?.displayName ?? driverId;
+
+  return (
+    <section className="dispatch-performance">
+      <Panel
+        title="Dispatch performance"
+        note="Compare recorded trip outcomes against the planned route and window."
+      >
+        <div className="dispatch-performance-controls">
+          <Field label="From">
+            <input
+              type="date"
+              value={from}
+              onChange={(event) => setFrom(event.target.value)}
+            />
+          </Field>
+          <Field label="Through">
+            <input
+              type="date"
+              value={to}
+              onChange={(event) => setTo(event.target.value)}
+            />
+          </Field>
+          <div className="dispatch-performance-actions">
+            <button
+              type="button"
+              className="button primary"
+              onClick={generateReport}
+            >
+              Generate performance report
+            </button>
+            {report ? (
+              <button
+                type="button"
+                className="button"
+                onClick={downloadReport}
+              >
+                Export CSV
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <ErrorSummary errors={error ? [error] : []} />
+        {report ? (
+          report.closedTrips ? (
+            <div className="dispatch-performance-results">
+              <div className="dispatch-performance-metrics">
+                <SummaryCard
+                  icon={<Check />}
+                  label="Trips closed"
+                  value={report.closedTrips}
+                  note={`${report.deliveredTrips} delivered successfully`}
+                  tone="green"
+                />
+                <SummaryCard
+                  icon={<AlertCircle />}
+                  label="Exceptions"
+                  value={report.exceptions}
+                  note={`${report.lateArrivals} late arrival${report.lateArrivals === 1 ? "" : "s"}`}
+                  tone={report.exceptions ? "amber" : "green"}
+                />
+                <SummaryCard
+                  icon={<Route />}
+                  label="Distance variance"
+                  value={`${report.distanceVarianceKm >= 0 ? "+" : ""}${report.distanceVarianceKm.toFixed(1)} km`}
+                  note={`${report.distanceVariancePercent.toFixed(1)}% against plan`}
+                />
+                <SummaryCard
+                  icon={<Gauge />}
+                  label="Fuel efficiency"
+                  value={
+                    report.fuelLitresPer100Km === undefined
+                      ? "Not recorded"
+                      : `${report.fuelLitresPer100Km.toFixed(1)} L/100 km`
+                  }
+                  note={`${report.fuelRecords} fuel record${report.fuelRecords === 1 ? "" : "s"} · ${report.fuelUsedLitres.toFixed(1)} L`}
+                />
+              </div>
+              <div className="dispatch-performance-tables">
+                <div className="dispatch-performance-table-wrap">
+                  <h3>Route lanes</h3>
+                  {report.lanes.length ? (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th scope="col">Lane</th>
+                          <th scope="col">Trips</th>
+                          <th scope="col">Planned / actual km</th>
+                          <th scope="col">Exceptions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.lanes.map((lane) => (
+                          <tr key={lane.lane}>
+                            <th scope="row">{lane.lane}</th>
+                            <td>{lane.trips}</td>
+                            <td>
+                              {lane.plannedDistanceKm.toFixed(1)} /{" "}
+                              {lane.actualDistanceKm.toFixed(1)}
+                            </td>
+                            <td>{lane.exceptions}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p>No route data was recorded for this period.</p>
+                  )}
+                </div>
+                <div className="dispatch-performance-table-wrap">
+                  <h3>Driver outcomes</h3>
+                  {report.drivers.length ? (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th scope="col">Driver</th>
+                          <th scope="col">Trips</th>
+                          <th scope="col">Actual km</th>
+                          <th scope="col">Late</th>
+                          <th scope="col">Exceptions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.drivers.map((driver) => (
+                          <tr key={driver.driverId}>
+                            <th scope="row">{driverName(driver.driverId)}</th>
+                            <td>{driver.trips}</td>
+                            <td>{driver.actualDistanceKm.toFixed(1)}</td>
+                            <td>{driver.lateArrivals}</td>
+                            <td>{driver.exceptions}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p>No driver outcomes were recorded for this period.</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <EmptyState
+              icon={<BarChart3 />}
+              title="No completed trips in this period"
+              detail="Closed dispatches with recorded actuals will appear here."
+            />
+          )
+        ) : null}
+      </Panel>
+    </section>
   );
 }
 
@@ -3192,6 +3914,9 @@ function IntegrationsWorkspace({
 export function EnterpriseOperationsPage() {
   const { state: fleet } = useFleet();
   const { state: operations, upsert } = useOperations();
+  const drivers = operations.drivers.length
+    ? operations.drivers
+    : DEMO_DRIVER_PROFILES;
   const [workspace, setWorkspace] = useState<Workspace>("dispatch");
   const [pageState, setPageState] = useState<PageState>(loadPageState);
   const [notice, setNotice] = useState<Notice>();
@@ -3248,7 +3973,7 @@ export function EnterpriseOperationsPage() {
   ) => {
     const job = pageState.jobs.find((item) => item.id === jobId);
     const vehicle = fleet.vehicles.find((item) => item.id === vehicleId);
-    const driver = operations.drivers.find((item) => item.id === driverId);
+    const driver = drivers.find((item) => item.id === driverId);
     if (!job || !vehicle || !driver)
       return "Assignment references are invalid.";
     const conflicts = validateDispatchAssignment(
@@ -3282,6 +4007,29 @@ export function EnterpriseOperationsPage() {
       return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : "Assignment failed.";
+    }
+  };
+
+  const applyPlan = (
+    proposals: Array<{ jobId: Id; vehicleId: Id; driverId: Id }>,
+    policy: DispatchPlanningPolicy,
+  ) => {
+    try {
+      const updatedJobs = applyDispatchPlan(
+        pageState.jobs,
+        fleet.vehicles,
+        drivers,
+        proposals,
+        policy,
+      );
+      setPageState((current) => ({ ...current, jobs: updatedJobs }));
+      setNotice({
+        tone: "success",
+        text: `${proposals.length} dispatch ${proposals.length === 1 ? "assignment" : "assignments"} applied.`,
+      });
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Could not apply dispatch plan.";
     }
   };
 
@@ -3488,14 +4236,65 @@ export function EnterpriseOperationsPage() {
         ))}
       </nav>
       {workspace === "dispatch" ? (
-        <DispatchWorkspace
-          jobs={pageState.jobs}
-          vehicles={fleet.vehicles}
-          drivers={operations.drivers}
-          onSave={saveJob}
-          onAssign={assignJob}
-          onStatus={updateJobStatus}
-        />
+        <>
+          <DispatchWorkspace
+            jobs={pageState.jobs}
+            vehicles={fleet.vehicles}
+            drivers={drivers}
+            planningPolicy={pageState.dispatchPlanning}
+            onPlanningPolicy={(dispatchPlanning) =>
+              setPageState((current) => ({ ...current, dispatchPlanning }))
+            }
+            onSave={saveJob}
+            onAssign={assignJob}
+            onStatus={updateJobStatus}
+            onApplyPlan={applyPlan}
+            onCloseout={(jobId, input) => {
+              const job = pageState.jobs.find((item) => item.id === jobId);
+              if (!job)
+                return {
+                  errors: ["Dispatch was not found."],
+                  warnings: [],
+                  completed: false,
+                };
+              const validation = validateDispatchCompletion(job, input);
+              if (validation.errors.length) {
+                return {
+                  ...validation,
+                  completed: false,
+                };
+              }
+              try {
+                const completed = closeOutDispatch(job, input, now());
+                setPageState((current) => ({
+                  ...current,
+                  jobs: current.jobs.map((item) =>
+                    item.id === jobId ? completed : item,
+                  ),
+                }));
+                setNotice({
+                  tone: validation.warnings.length ? "warning" : "success",
+                  text: `Dispatch ${job.reference} closed with a ${labelize(input.outcome).toLowerCase()} outcome.`,
+                });
+                return { ...validation, completed: true };
+              } catch (reason) {
+                return {
+                  errors: [
+                    reason instanceof Error
+                      ? reason.message
+                      : "Could not close the dispatch.",
+                  ],
+                  warnings: [],
+                  completed: false,
+                };
+              }
+            }}
+          />
+          <DispatchPerformancePanel
+            jobs={pageState.jobs}
+            drivers={drivers}
+          />
+        </>
       ) : null}
       {workspace === "insurance" ? (
         <InsuranceWorkspace

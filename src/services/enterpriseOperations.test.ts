@@ -5,15 +5,22 @@ import type { ComplianceDocument, CostLedgerEntry } from "../domain/operations";
 import type { DriverProfile } from "./assignmentService";
 import {
   allocateCost,
+  applyDispatchPlan,
   assessPolicyCoverage,
   assignDispatch,
   budgetPosition,
   claimNetCost,
+  analyzeDispatchPerformance,
+  closeOutDispatch,
   completeRenewal,
+  createDispatchPlan,
+  dispatchPlanToCsv,
+  dispatchPerformanceToCsv,
   finishIntegrationRun,
   planRenewals,
   transitionClaim,
   validateDispatchAssignment,
+  validateDispatchCompletion,
   type AllocationRule,
   type DispatchJob,
   type InsuranceClaim,
@@ -114,6 +121,214 @@ describe("routing and dispatch", () => {
       [],
     );
     expect(conflicts[0].code).toBe("endorsement");
+  });
+
+  it("compares commercial license classes by qualification rather than alphabetically", () => {
+    expect(
+      validateDispatchAssignment(
+        { ...job, requiredLicenseClass: "C" },
+        vehicle,
+        { ...driver, licenseClass: "A" },
+        [],
+      ).some((conflict) => conflict.code === "license"),
+    ).toBe(false);
+    expect(
+      validateDispatchAssignment(
+        { ...job, requiredLicenseClass: "A" },
+        vehicle,
+        { ...driver, licenseClass: "C" },
+        [],
+      ).some((conflict) => conflict.code === "license"),
+    ).toBe(true);
+  });
+
+  it("plans a deterministic, load-balanced set and explains unavailable work", () => {
+    const jobs: DispatchJob[] = [
+      { ...job, id: "lower", reference: "DSP-LOW", priority: "low" },
+      { ...job, id: "higher", reference: "DSP-HIGH", priority: "high" },
+    ];
+    const plan = createDispatchPlan(jobs, [vehicle], [driver], {
+      date: "2026-01-01",
+      turnaroundMinutes: 45,
+      maxDriverDutyHours: 10,
+      vehicleCapacitiesKg: { [vehicle.id]: 1000 },
+    });
+
+    expect(plan.rows.map((row) => row.jobId)).toEqual(["higher", "lower"]);
+    expect(plan.proposals).toHaveLength(1);
+    expect(plan.proposals[0].jobId).toBe("higher");
+    expect(plan.rows[1].blockers).toContain(
+      "Vehicle needs at least 45 minutes between dispatches.",
+    );
+    expect(plan.summary).toMatchObject({
+      jobsReviewed: 2,
+      jobsProposed: 1,
+      jobsBlocked: 1,
+      proposedDistanceKm: 80,
+      proposedPayloadKg: 500,
+      estimatedDutyHours: 2,
+    });
+  });
+
+  it("requires known capacity and rejects an expired driver's license", () => {
+    const plan = createDispatchPlan(
+      [{ ...job, endsAt: "2026-01-01T12:00:00Z" }],
+      [vehicle],
+      [{ ...driver, licenseExpiresAt: "2025-12-31" }],
+      {
+        date: "2026-01-01",
+        turnaroundMinutes: 0,
+        maxDriverDutyHours: 10,
+        vehicleCapacitiesKg: {},
+      },
+    );
+
+    expect(plan.proposals).toHaveLength(0);
+    expect(plan.rows[0].blockers).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("capacity has not been recorded"),
+        expect.stringContaining("license expires before the dispatch ends"),
+      ]),
+    );
+  });
+
+  it("validates the calendar date and operational planning limits", () => {
+    expect(() =>
+      createDispatchPlan([], [vehicle], [driver], {
+        date: "2026-02-30",
+        turnaroundMinutes: -1,
+        maxDriverDutyHours: 20,
+        vehicleCapacitiesKg: { [vehicle.id]: 0 },
+      }),
+    ).toThrow(/real YYYY-MM-DD/);
+  });
+
+  it("applies proposals atomically and revalidates the selected assignments", () => {
+    const jobs = [{ ...job }, { ...job, id: "stale", status: "assigned" as const }];
+    expect(() =>
+      applyDispatchPlan(
+        jobs,
+        [vehicle],
+        [driver],
+        [
+          { jobId: job.id, vehicleId: vehicle.id, driverId: driver.id },
+          { jobId: "stale", vehicleId: vehicle.id, driverId: driver.id },
+        ],
+        {
+          turnaroundMinutes: 45,
+          maxDriverDutyHours: 10,
+          vehicleCapacitiesKg: { [vehicle.id]: 1000 },
+        },
+      ),
+    ).toThrow(/stale/);
+    expect(jobs[0].status).toBe("unassigned");
+  });
+
+  it("escapes spreadsheet formulas in planning exports", () => {
+    const plan = createDispatchPlan(
+      [{ ...job, reference: "=HYPERLINK(\"https://example.test\")" }],
+      [vehicle],
+      [driver],
+      {
+        date: "2026-01-01",
+        turnaroundMinutes: 0,
+        maxDriverDutyHours: 10,
+        vehicleCapacitiesKg: { [vehicle.id]: 1000 },
+      },
+    );
+
+    expect(dispatchPlanToCsv(plan, [vehicle], [driver])).toContain(
+      `"'=HYPERLINK(""https://example.test"")"`,
+    );
+  });
+
+  it("requires explanations and flags meaningful trip-closeout variances", () => {
+    const enRoute = { ...job, status: "en-route" as const };
+    const input = {
+      actualArrivalAt: "2026-01-01T13:00:00Z",
+      actualDistanceKm: 110,
+      fuelUsedLitres: 18,
+      outcome: "partial" as const,
+      exceptionNotes: " ",
+    };
+    expect(validateDispatchCompletion(enRoute, input)).toMatchObject({
+      errors: [expect.stringContaining("short explanation")],
+      warnings: expect.arrayContaining([
+        expect.stringContaining("more than 20%"),
+        expect.stringContaining("after the planned"),
+      ]),
+    });
+    const closed = closeOutDispatch(
+      enRoute,
+      { ...input, exceptionNotes: "Customer unavailable" },
+      "2026-01-01T15:00:00Z",
+    );
+    expect(closed).toMatchObject({
+      status: "completed",
+      completion: {
+        outcome: "partial",
+        actualDistanceKm: 110,
+        exceptionNotes: "Customer unavailable",
+        closedAt: "2026-01-01T15:00:00.000Z",
+      },
+    });
+  });
+
+  it("aggregates closed trip performance and exports route and driver summaries", () => {
+    const completed = closeOutDispatch(
+      { ...job, status: "en-route", driverId: driver.id },
+      {
+        actualArrivalAt: "2026-01-01T13:00:00Z",
+        actualDistanceKm: 100,
+        fuelUsedLitres: 20,
+        outcome: "delivered",
+      },
+      "2026-01-02T00:00:00Z",
+    );
+    const report = analyzeDispatchPerformance([completed], {
+      from: "2026-01-01",
+      to: "2026-01-31",
+    });
+    expect(report).toMatchObject({
+      closedTrips: 1,
+      deliveredTrips: 1,
+      lateArrivals: 1,
+      plannedDistanceKm: 80,
+      actualDistanceKm: 100,
+      distanceVarianceKm: 20,
+      fuelRecords: 1,
+      fuelUsedLitres: 20,
+      fuelLitresPer100Km: 20,
+      averageDelayMinutes: 60,
+      lanes: [{ lane: "Depot → Customer", trips: 1 }],
+      drivers: [{ driverId: driver.id, trips: 1, lateArrivals: 1 }],
+    });
+    expect(dispatchPerformanceToCsv(report)).toContain("Depot → Customer");
+    expect(dispatchPerformanceToCsv(report)).toContain(driver.id);
+  });
+
+  it("does not report fuel efficiency when actual fuel was not recorded", () => {
+    const completed = closeOutDispatch(
+      { ...job, status: "en-route" },
+      {
+        actualArrivalAt: "2026-01-01T11:00:00Z",
+        actualDistanceKm: 80,
+        outcome: "delivered",
+      },
+      "2026-01-01T12:00:00Z",
+    );
+    const report = analyzeDispatchPerformance([completed], {
+      from: "2026-01-01",
+      to: "2026-01-31",
+    });
+    expect(report.fuelRecords).toBe(0);
+    expect(report.fuelLitresPer100Km).toBeUndefined();
+  });
+
+  it("validates performance date ranges", () => {
+    expect(() =>
+      analyzeDispatchPerformance([], { from: "2026-02-30", to: "2026-01-01" }),
+    ).toThrow(/valid inclusive date range/);
   });
 });
 

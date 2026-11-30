@@ -14,6 +14,8 @@ The project is intentionally self-contained: it uses fictional demonstration rec
 - Full-to-full fuel efficiency calculations and configurable anomaly detection
 - Vendor directory and maintenance cost comparisons
 - Reminders for registrations, insurance, inspections, service, and custom work
+- Dispatch readiness planning with driver/vehicle eligibility, payload capacities, turnaround buffers, daily duty limits, reviewable batch assignments, and CSV export
+- Dispatch trip close-out with actual arrival, distance, fuel, delivery outcome and exceptions, plus route/driver performance analysis
 - Settings, local JSON backup/restore, deterministic demo reset, and audit history
 - Responsive navigation, keyboard focus treatment, semantic tables, labels, and empty states
 
@@ -95,6 +97,12 @@ The GitHub `origin` points to the candidate-owned repository and contains no emb
 ## Design decisions
 
 The current scope favors transparent local operation over a backend. The context repository provides one mutation boundary so IndexedDB or an HTTP adapter can replace local storage later without rewriting business views. Calculations are pure and separately tested. Domain records use stable IDs and ISO timestamps. Derived metrics are computed rather than persisted to avoid stale aggregates.
+
+### Dispatch readiness planning
+
+The enterprise dispatch workspace can generate a plan for unassigned jobs on a selected date. Recommendations require active vehicles and drivers, compatible vehicle types, current licenses, required endorsements, and recorded payload capacity whenever a job declares a payload. The planner also checks vehicle/driver overlap, configured turnaround buffers, and per-driver daily duty limits, then ranks feasible pairings toward lower daily workloads. Operators can review blockers, choose among eligible alternatives, apply only selected assignments, or export the plan as CSV. Applying a plan revalidates every assignment against current queue state before returning any changes, so stale or conflicting plans are not partially applied. Planning preferences are stored locally with the enterprise workspace.
+
+En-route dispatches can be closed only after actual arrival and distance are recorded. Fuel and outcome notes are optional for successful deliveries; partial and failed outcomes require an explanation. The close-out flow warns when recorded distance differs from plan by more than 20% or when arrival is late, and retains warnings as recorded rather than blocking a valid trip. Completed trips feed date-range metrics for route distance variance, fuel efficiency, late arrivals, exceptions, and driver outcomes, with CSV export.
 
 React Router keeps every major workflow addressable. Cards summarize; tables support operational comparison. The color system reinforces, but never solely communicates, status.
 

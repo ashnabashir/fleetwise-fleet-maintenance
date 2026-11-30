@@ -16,6 +16,35 @@ export interface DriverProfile {
   hiredAt: ISODate;
 }
 
+export const DEMO_DRIVER_PROFILES: DriverProfile[] = [
+  {
+    id: "driver-a",
+    employeeNumber: "E-100",
+    displayName: "Driver A",
+    status: "active",
+    homeDepartment: "Operations",
+    licenseNumberMasked: "*****1234",
+    licenseClass: "C",
+    licenseExpiresAt: "2027-04-14",
+    endorsements: [],
+    restrictions: [],
+    hiredAt: "2021-02-01",
+  },
+  {
+    id: "driver-b",
+    employeeNumber: "E-104",
+    displayName: "Driver B",
+    status: "active",
+    homeDepartment: "Freight",
+    licenseNumberMasked: "*****9472",
+    licenseClass: "A",
+    licenseExpiresAt: "2027-01-08",
+    endorsements: ["Air brakes"],
+    restrictions: [],
+    hiredAt: "2020-06-11",
+  },
+];
+
 export interface DriverTraining {
   id: Id;
   driverId: Id;

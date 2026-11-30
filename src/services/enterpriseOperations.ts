@@ -37,6 +37,60 @@ export interface DispatchJob {
   vehicleId?: Id;
   driverId?: Id;
   notes?: string;
+  completion?: DispatchCompletion;
+}
+
+export interface DispatchCompletionInput {
+  actualArrivalAt: ISODate;
+  actualDistanceKm: number;
+  fuelUsedLitres?: number;
+  outcome: "delivered" | "partial" | "failed";
+  exceptionNotes?: string;
+}
+
+export interface DispatchCompletion extends DispatchCompletionInput {
+  closedAt: ISODate;
+}
+
+export interface DispatchPerformancePeriod {
+  from: ISODate;
+  to: ISODate;
+}
+
+export interface DispatchLanePerformance {
+  lane: string;
+  trips: number;
+  plannedDistanceKm: number;
+  actualDistanceKm: number;
+  fuelUsedLitres: number;
+  exceptions: number;
+}
+
+export interface DispatchDriverPerformance {
+  driverId: Id;
+  trips: number;
+  actualDistanceKm: number;
+  fuelUsedLitres: number;
+  lateArrivals: number;
+  exceptions: number;
+}
+
+export interface DispatchPerformanceSummary {
+  period: DispatchPerformancePeriod;
+  closedTrips: number;
+  deliveredTrips: number;
+  exceptions: number;
+  lateArrivals: number;
+  plannedDistanceKm: number;
+  actualDistanceKm: number;
+  distanceVarianceKm: number;
+  distanceVariancePercent: number;
+  fuelRecords: number;
+  fuelUsedLitres: number;
+  fuelLitresPer100Km?: number;
+  averageDelayMinutes: number;
+  lanes: DispatchLanePerformance[];
+  drivers: DispatchDriverPerformance[];
 }
 
 export interface DispatchConflict {
@@ -49,8 +103,115 @@ export interface DispatchConflict {
     | "vehicle-type"
     | "license"
     | "endorsement"
-    | "capacity";
+    | "capacity"
+    | "capacity-unknown"
+    | "driver-status"
+    | "license-expired"
+    | "invalid-window"
+    | "vehicle-turnaround"
+    | "driver-turnaround"
+    | "driver-duty";
   message: string;
+}
+
+export interface DispatchPlanningPolicy {
+  turnaroundMinutes: number;
+  maxDriverDutyHours: number;
+  vehicleCapacitiesKg: Record<Id, number>;
+}
+
+export interface DispatchPairing {
+  vehicleId: Id;
+  driverId: Id;
+  vehicleCapacityKg?: number;
+  vehicleLoadJobs: number;
+  driverLoadJobs: number;
+  driverLoadHours: number;
+  score: number;
+}
+
+export interface DispatchPlanningRow {
+  jobId: Id;
+  reference: string;
+  startsAt: ISODate;
+  priority: Priority;
+  candidates: DispatchPairing[];
+  blockers: string[];
+  selectedCandidate?: DispatchPairing;
+}
+
+export interface DispatchPlan {
+  date: ISODate;
+  generatedAt: ISODate;
+  policy: DispatchPlanningPolicy;
+  rows: DispatchPlanningRow[];
+  proposals: Array<{ jobId: Id; vehicleId: Id; driverId: Id }>;
+  summary: {
+    jobsReviewed: number;
+    jobsProposed: number;
+    jobsBlocked: number;
+    proposedDistanceKm: number;
+    proposedPayloadKg: number;
+    estimatedDutyHours: number;
+  };
+}
+
+export interface DispatchPlanningInput {
+  date: ISODate;
+  turnaroundMinutes: number;
+  maxDriverDutyHours: number;
+  vehicleCapacitiesKg: Record<Id, number>;
+}
+
+export interface DispatchAssignmentOptions {
+  turnaroundMinutes?: number;
+  maxDriverDutyHours?: number;
+  vehicleCapacityKg?: number;
+  requireDeclaredCapacity?: boolean;
+}
+
+function driverLicenseMeetsRequirement(actualClass: string, requiredClass: string) {
+  const rank: Record<string, number> = { A: 3, B: 2, C: 1 };
+  const actual = actualClass.trim().toUpperCase();
+  const required = requiredClass.trim().toUpperCase();
+  if (rank[actual] !== undefined && rank[required] !== undefined)
+    return rank[actual] >= rank[required];
+  return actual === required;
+}
+
+export function validateDispatchPlanningInput(
+  input: DispatchPlanningInput,
+): string[] {
+  const errors: string[] = [];
+  const date = new Date(`${input.date}T00:00:00.000Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(input.date) ||
+    Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== input.date
+  ) {
+    errors.push("Planning date must use a real YYYY-MM-DD calendar date.");
+  }
+  if (
+    !Number.isInteger(input.turnaroundMinutes) ||
+    input.turnaroundMinutes < 0 ||
+    input.turnaroundMinutes > 240
+  ) {
+    errors.push("Turnaround must be a whole number from 0 to 240 minutes.");
+  }
+  if (
+    !Number.isFinite(input.maxDriverDutyHours) ||
+    input.maxDriverDutyHours < 1 ||
+    input.maxDriverDutyHours > 16
+  ) {
+    errors.push("Maximum daily driver duty must be between 1 and 16 hours.");
+  }
+  for (const [vehicleId, capacity] of Object.entries(input.vehicleCapacitiesKg)) {
+    if (!vehicleId.trim() || !Number.isFinite(capacity) || capacity <= 0) {
+      errors.push("Vehicle payload capacities must be positive finite values.");
+      break;
+    }
+  }
+  return errors;
 }
 
 export function validateDispatchAssignment(
@@ -59,14 +220,31 @@ export function validateDispatchAssignment(
   driver: DriverProfile,
   otherJobs: DispatchJob[],
   vehicleCapacityKg?: number,
+  options: DispatchAssignmentOptions = {},
 ): DispatchConflict[] {
   const conflicts: DispatchConflict[] = [];
+  const start = Date.parse(job.startsAt);
+  const end = Date.parse(job.endsAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+    conflicts.push({
+      jobId: job.id,
+      severity: "blocking",
+      code: "invalid-window",
+      message: "Dispatch requires a valid time window with the end after the start.",
+    });
   if (vehicle.status !== "active")
     conflicts.push({
       jobId: job.id,
       severity: "blocking",
       code: "vehicle-status",
       message: `${vehicle.unitNumber} is ${vehicle.status}.`,
+    });
+  if (driver.status !== "active")
+    conflicts.push({
+      jobId: job.id,
+      severity: "blocking",
+      code: "driver-status",
+      message: `${driver.displayName} is ${driver.status}.`,
     });
   if (!job.requiredVehicleTypes.includes(vehicle.type))
     conflicts.push({
@@ -77,13 +255,26 @@ export function validateDispatchAssignment(
     });
   if (
     job.requiredLicenseClass &&
-    driver.licenseClass < job.requiredLicenseClass
+    !driverLicenseMeetsRequirement(
+      driver.licenseClass,
+      job.requiredLicenseClass,
+    )
   )
     conflicts.push({
       jobId: job.id,
       severity: "blocking",
       code: "license",
       message: `Driver requires license class ${job.requiredLicenseClass}.`,
+    });
+  const dutyEndDate = Number.isFinite(end)
+    ? new Date(end).toISOString().slice(0, 10)
+    : job.endsAt.slice(0, 10);
+  if (driver.licenseExpiresAt < dutyEndDate)
+    conflicts.push({
+      jobId: job.id,
+      severity: "blocking",
+      code: "license-expired",
+      message: `Driver license expires before the dispatch ends (${driver.licenseExpiresAt}).`,
     });
   const missing = job.requiredEndorsements.filter(
     (endorsement) => !driver.endorsements.includes(endorsement),
@@ -95,18 +286,35 @@ export function validateDispatchAssignment(
       code: "endorsement",
       message: `Missing endorsements: ${missing.join(", ")}.`,
     });
-  if (job.payloadKg && vehicleCapacityKg && job.payloadKg > vehicleCapacityKg)
+  if (
+    options.requireDeclaredCapacity &&
+    job.payloadKg !== undefined &&
+    job.payloadKg > 0 &&
+    vehicleCapacityKg === undefined
+  )
+    conflicts.push({
+      jobId: job.id,
+      severity: "blocking",
+      code: "capacity-unknown",
+      message: `Payload capacity has not been recorded for ${vehicle.unitNumber}.`,
+    });
+  if (
+    job.payloadKg !== undefined &&
+    vehicleCapacityKg !== undefined &&
+    job.payloadKg > vehicleCapacityKg
+  )
     conflicts.push({
       jobId: job.id,
       severity: "blocking",
       code: "capacity",
       message: `Payload exceeds capacity by ${job.payloadKg - vehicleCapacityKg} kg.`,
     });
+  const turnaroundMs = Math.max(0, options.turnaroundMinutes ?? 0) * 60_000;
   const overlaps = (candidate: DispatchJob) =>
     candidate.id !== job.id &&
     !["completed", "cancelled"].includes(candidate.status) &&
-    candidate.startsAt < job.endsAt &&
-    job.startsAt < candidate.endsAt;
+    Date.parse(candidate.startsAt) < end + turnaroundMs &&
+    start < Date.parse(candidate.endsAt) + turnaroundMs;
   if (
     otherJobs.some(
       (candidate) => overlaps(candidate) && candidate.vehicleId === vehicle.id,
@@ -115,8 +323,10 @@ export function validateDispatchAssignment(
     conflicts.push({
       jobId: job.id,
       severity: "blocking",
-      code: "vehicle-overlap",
-      message: "Vehicle has an overlapping dispatch.",
+      code: options.turnaroundMinutes ? "vehicle-turnaround" : "vehicle-overlap",
+      message: options.turnaroundMinutes
+        ? `Vehicle needs at least ${options.turnaroundMinutes} minutes between dispatches.`
+        : "Vehicle has an overlapping dispatch.",
     });
   if (
     otherJobs.some(
@@ -126,8 +336,22 @@ export function validateDispatchAssignment(
     conflicts.push({
       jobId: job.id,
       severity: "blocking",
-      code: "driver-overlap",
-      message: "Driver has an overlapping dispatch.",
+      code: options.turnaroundMinutes ? "driver-turnaround" : "driver-overlap",
+      message: options.turnaroundMinutes
+        ? `Driver needs at least ${options.turnaroundMinutes} minutes between dispatches.`
+        : "Driver has an overlapping dispatch.",
+    });
+  if (
+    Number.isFinite(start) &&
+    Number.isFinite(end) &&
+    options.maxDriverDutyHours &&
+    driverDutyConflicts(job, driver.id, otherJobs, options.maxDriverDutyHours)
+  )
+    conflicts.push({
+      jobId: job.id,
+      severity: "blocking",
+      code: "driver-duty",
+      message: `Assignment would exceed the ${options.maxDriverDutyHours}-hour daily duty limit.`,
     });
   return conflicts;
 }
@@ -138,6 +362,7 @@ export function assignDispatch(
   driver: DriverProfile,
   jobs: DispatchJob[],
   capacityKg?: number,
+  options: DispatchAssignmentOptions = {},
 ): DispatchJob {
   const conflicts = validateDispatchAssignment(
     job,
@@ -145,6 +370,7 @@ export function assignDispatch(
     driver,
     jobs,
     capacityKg,
+    options,
   );
   if (conflicts.some((conflict) => conflict.severity === "blocking"))
     throw new Error(conflicts.map((conflict) => conflict.message).join(" "));
@@ -154,6 +380,562 @@ export function assignDispatch(
     driverId: driver.id,
     status: "assigned",
   };
+}
+
+const dispatchPriority: Record<Priority, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+const isOpenDispatch = (job: DispatchJob) =>
+  !["completed", "cancelled"].includes(job.status);
+
+function dutyWithinUtcDay(job: DispatchJob, dayStart: number, dayEnd: number) {
+  const start = Date.parse(job.startsAt);
+  const end = Date.parse(job.endsAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  return Math.max(0, Math.min(end, dayEnd) - Math.max(start, dayStart));
+}
+
+function driverDutyConflicts(
+  job: DispatchJob,
+  driverId: Id,
+  otherJobs: DispatchJob[],
+  maxHours: number,
+): boolean {
+  const start = Date.parse(job.startsAt);
+  const end = Date.parse(job.endsAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
+  const limitMs = maxHours * 60 * 60_000;
+  const firstDay = new Date(start);
+  firstDay.setUTCHours(0, 0, 0, 0);
+  for (
+    let dayStart = firstDay.getTime();
+    dayStart < end;
+    dayStart += 24 * 60 * 60_000
+  ) {
+    const dayEnd = dayStart + 24 * 60 * 60_000;
+    const candidateDuty = dutyWithinUtcDay(job, dayStart, dayEnd);
+    const assignedDuty = otherJobs
+      .filter(
+        (candidate) =>
+          candidate.id !== job.id &&
+          candidate.driverId === driverId &&
+          isOpenDispatch(candidate),
+      )
+      .reduce(
+        (total, candidate) =>
+          total + dutyWithinUtcDay(candidate, dayStart, dayEnd),
+        0,
+      );
+    if (candidateDuty + assignedDuty > limitMs) return true;
+  }
+  return false;
+}
+
+function dispatchDurationHours(job: DispatchJob) {
+  const duration = Date.parse(job.endsAt) - Date.parse(job.startsAt);
+  return Number.isFinite(duration) && duration > 0
+    ? duration / (60 * 60_000)
+    : 0;
+}
+
+export function createDispatchPlan(
+  jobs: DispatchJob[],
+  vehicles: Vehicle[],
+  drivers: DriverProfile[],
+  input: DispatchPlanningInput,
+): DispatchPlan {
+  const inputErrors = validateDispatchPlanningInput(input);
+  if (inputErrors.length) throw new Error(inputErrors.join(" "));
+
+  const policy: DispatchPlanningPolicy = {
+    turnaroundMinutes: input.turnaroundMinutes,
+    maxDriverDutyHours: input.maxDriverDutyHours,
+    vehicleCapacitiesKg: { ...input.vehicleCapacitiesKg },
+  };
+  const stagedJobs = jobs.map((job) => ({ ...job }));
+  const planningJobs = stagedJobs
+    .filter(
+      (job) =>
+        job.status === "unassigned" &&
+        job.startsAt.slice(0, 10) === input.date,
+    )
+    .sort(
+      (a, b) =>
+        dispatchPriority[b.priority] - dispatchPriority[a.priority] ||
+        a.startsAt.localeCompare(b.startsAt) ||
+        a.reference.localeCompare(b.reference),
+    );
+  const rows: DispatchPlanningRow[] = [];
+
+  for (const job of planningJobs) {
+    const candidates: DispatchPairing[] = [];
+    const blockers = new Set<string>();
+    for (const vehicle of vehicles) {
+      for (const driver of drivers) {
+        const capacity = policy.vehicleCapacitiesKg[vehicle.id];
+        const conflicts = validateDispatchAssignment(
+          job,
+          vehicle,
+          driver,
+          stagedJobs,
+          capacity,
+          {
+            turnaroundMinutes: policy.turnaroundMinutes,
+            maxDriverDutyHours: policy.maxDriverDutyHours,
+            requireDeclaredCapacity: true,
+          },
+        );
+        if (conflicts.some((conflict) => conflict.severity === "blocking")) {
+          conflicts.forEach((conflict) => blockers.add(conflict.message));
+          continue;
+        }
+        const vehicleLoadJobs = stagedJobs.filter(
+          (other) =>
+            other.id !== job.id &&
+            other.vehicleId === vehicle.id &&
+            isOpenDispatch(other) &&
+            other.startsAt.slice(0, 10) === input.date,
+        ).length;
+        const driverJobs = stagedJobs.filter(
+          (other) =>
+            other.id !== job.id &&
+            other.driverId === driver.id &&
+            isOpenDispatch(other) &&
+            other.startsAt.slice(0, 10) === input.date,
+        );
+        const driverLoadJobs = driverJobs.length;
+        const driverLoadHours = driverJobs.reduce(
+          (hours, other) => hours + dispatchDurationHours(other),
+          0,
+        );
+        const payloadRatio =
+          job.payloadKg && capacity ? job.payloadKg / capacity : 0;
+        candidates.push({
+          vehicleId: vehicle.id,
+          driverId: driver.id,
+          vehicleCapacityKg: capacity,
+          vehicleLoadJobs,
+          driverLoadJobs,
+          driverLoadHours,
+          score:
+            driverLoadHours * 3 +
+            driverLoadJobs * 1.5 +
+            vehicleLoadJobs * 1.5 +
+            payloadRatio,
+        });
+      }
+    }
+    candidates.sort(
+      (a, b) =>
+        a.score - b.score ||
+        a.vehicleId.localeCompare(b.vehicleId) ||
+        a.driverId.localeCompare(b.driverId),
+    );
+    const selectedCandidate = candidates[0];
+    if (selectedCandidate) {
+      const vehicle = vehicles.find(
+        (item) => item.id === selectedCandidate.vehicleId,
+      );
+      const driver = drivers.find(
+        (item) => item.id === selectedCandidate.driverId,
+      );
+      if (vehicle && driver) {
+        const stagedAssignment = assignDispatch(
+          job,
+          vehicle,
+          driver,
+          stagedJobs,
+          selectedCandidate.vehicleCapacityKg,
+          {
+            turnaroundMinutes: policy.turnaroundMinutes,
+            maxDriverDutyHours: policy.maxDriverDutyHours,
+            requireDeclaredCapacity: true,
+          },
+        );
+        const index = stagedJobs.findIndex((item) => item.id === job.id);
+        stagedJobs[index] = stagedAssignment;
+      }
+    }
+    rows.push({
+      jobId: job.id,
+      reference: job.reference,
+      startsAt: job.startsAt,
+      priority: job.priority,
+      candidates,
+      blockers: candidates.length
+        ? []
+        : blockers.size
+          ? [...blockers]
+          : ["No active vehicle and driver pairing is available."],
+      selectedCandidate,
+    });
+  }
+
+  const proposals = rows.flatMap((row) =>
+    row.selectedCandidate
+      ? [{
+          jobId: row.jobId,
+          vehicleId: row.selectedCandidate.vehicleId,
+          driverId: row.selectedCandidate.driverId,
+        }]
+      : [],
+  );
+  const proposedJobs = planningJobs.filter((job) =>
+    proposals.some((proposal) => proposal.jobId === job.id),
+  );
+  return {
+    date: input.date,
+    generatedAt: new Date().toISOString(),
+    policy,
+    rows,
+    proposals,
+    summary: {
+      jobsReviewed: planningJobs.length,
+      jobsProposed: proposals.length,
+      jobsBlocked: planningJobs.length - proposals.length,
+      proposedDistanceKm: proposedJobs.reduce(
+        (total, job) => total + job.distanceKm,
+        0,
+      ),
+      proposedPayloadKg: proposedJobs.reduce(
+        (total, job) => total + (job.payloadKg ?? 0),
+        0,
+      ),
+      estimatedDutyHours: proposedJobs.reduce(
+        (total, job) => total + dispatchDurationHours(job),
+        0,
+      ),
+    },
+  };
+}
+
+export function applyDispatchPlan(
+  jobs: DispatchJob[],
+  vehicles: Vehicle[],
+  drivers: DriverProfile[],
+  proposals: Array<{ jobId: Id; vehicleId: Id; driverId: Id }>,
+  policy: DispatchPlanningPolicy,
+): DispatchJob[] {
+  const validationDate =
+    jobs.find((job) => job.id === proposals[0]?.jobId)?.startsAt.slice(0, 10) ??
+    new Date().toISOString().slice(0, 10);
+  const policyErrors = validateDispatchPlanningInput({
+    date: validationDate,
+    turnaroundMinutes: policy.turnaroundMinutes,
+    maxDriverDutyHours: policy.maxDriverDutyHours,
+    vehicleCapacitiesKg: policy.vehicleCapacitiesKg,
+  });
+  if (policyErrors.length) throw new Error(policyErrors.join(" "));
+
+  const duplicateJobs = new Set<Id>();
+  const stagedJobs = jobs.map((job) => ({ ...job }));
+  for (const proposal of proposals) {
+    if (duplicateJobs.has(proposal.jobId))
+      throw new Error("A dispatch may only appear once in an assignment plan.");
+    duplicateJobs.add(proposal.jobId);
+    const job = stagedJobs.find((item) => item.id === proposal.jobId);
+    const vehicle = vehicles.find((item) => item.id === proposal.vehicleId);
+    const driver = drivers.find((item) => item.id === proposal.driverId);
+    if (!job || job.status !== "unassigned" || !vehicle || !driver)
+      throw new Error("The dispatch plan is stale; refresh it before applying.");
+    const assigned = assignDispatch(
+      job,
+      vehicle,
+      driver,
+      stagedJobs,
+      policy.vehicleCapacitiesKg[vehicle.id],
+      {
+        turnaroundMinutes: policy.turnaroundMinutes,
+        maxDriverDutyHours: policy.maxDriverDutyHours,
+        requireDeclaredCapacity: true,
+      },
+    );
+    const index = stagedJobs.findIndex((item) => item.id === job.id);
+    stagedJobs[index] = assigned;
+  }
+  return stagedJobs;
+}
+
+function csvCell(value: string | number) {
+  const text = String(value);
+  const safe = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+export function dispatchPlanToCsv(
+  plan: DispatchPlan,
+  vehicles: Vehicle[],
+  drivers: DriverProfile[],
+): string {
+  const rows = [
+    [
+      "Dispatch",
+      "Start",
+      "Priority",
+      "Recommendation",
+      "Vehicle",
+      "Driver",
+      "Payload capacity (kg)",
+      "Alternative pairings",
+      "Blockers",
+    ],
+    ...plan.rows.map((row) => {
+      const pairing = row.selectedCandidate;
+      const vehicle = vehicles.find((item) => item.id === pairing?.vehicleId);
+      const driver = drivers.find((item) => item.id === pairing?.driverId);
+      return [
+        row.reference,
+        row.startsAt,
+        row.priority,
+        pairing ? "Proposed" : "Blocked",
+        vehicle?.unitNumber ?? "",
+        driver?.displayName ?? "",
+        pairing?.vehicleCapacityKg ?? "",
+        Math.max(0, row.candidates.length - 1),
+        row.blockers.join("; "),
+      ];
+    }),
+  ];
+  return rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+}
+
+export function validateDispatchCompletion(
+  job: DispatchJob,
+  input: DispatchCompletionInput,
+): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const arrival = Date.parse(input.actualArrivalAt);
+  const start = Date.parse(job.startsAt);
+  if (job.status !== "en-route")
+    errors.push("Only an en-route dispatch can be closed out.");
+  if (!Number.isFinite(arrival))
+    errors.push("Record a valid actual arrival date and time.");
+  else if (Number.isFinite(start) && arrival < start)
+    errors.push("Actual arrival cannot be earlier than the dispatch start.");
+  if (!Number.isFinite(input.actualDistanceKm) || input.actualDistanceKm <= 0)
+    errors.push("Actual distance must be a positive number.");
+  if (
+    input.fuelUsedLitres !== undefined &&
+    (!Number.isFinite(input.fuelUsedLitres) || input.fuelUsedLitres < 0)
+  )
+    errors.push("Fuel used must be zero or a positive number.");
+  if (!["delivered", "partial", "failed"].includes(input.outcome))
+    errors.push("Choose a valid delivery outcome.");
+  const exceptionNotes = input.exceptionNotes?.trim() ?? "";
+  if (input.outcome !== "delivered" && exceptionNotes.length < 8)
+    errors.push("Add a short explanation for partial or failed deliveries.");
+  if (exceptionNotes.length > 500)
+    errors.push("Exception notes must be 500 characters or fewer.");
+  if (
+    Number.isFinite(input.actualDistanceKm) &&
+    input.actualDistanceKm > 0 &&
+    job.distanceKm > 0 &&
+    Math.abs(input.actualDistanceKm - job.distanceKm) / job.distanceKm > 0.2
+  )
+    warnings.push("Actual distance differs from the planned distance by more than 20%.");
+  if (
+    Number.isFinite(arrival) &&
+    Number.isFinite(Date.parse(job.endsAt)) &&
+    arrival > Date.parse(job.endsAt)
+  )
+    warnings.push("Arrival was recorded after the planned dispatch window.");
+  return { errors, warnings };
+}
+
+export function closeOutDispatch(
+  job: DispatchJob,
+  input: DispatchCompletionInput,
+  closedAt = new Date().toISOString(),
+): DispatchJob {
+  const validation = validateDispatchCompletion(job, input);
+  if (validation.errors.length) throw new Error(validation.errors.join(" "));
+  if (!Number.isFinite(Date.parse(closedAt)))
+    throw new Error("Close-out timestamp must be valid.");
+  return {
+    ...job,
+    status: "completed",
+    completion: {
+      ...input,
+      actualArrivalAt: new Date(input.actualArrivalAt).toISOString(),
+      exceptionNotes: input.exceptionNotes?.trim() || undefined,
+      closedAt: new Date(closedAt).toISOString(),
+    },
+  };
+}
+
+function isDateWithinPeriod(date: string, period: DispatchPerformancePeriod) {
+  const day = date.slice(0, 10);
+  return day >= period.from && day <= period.to;
+}
+
+export function analyzeDispatchPerformance(
+  jobs: DispatchJob[],
+  period: DispatchPerformancePeriod,
+): DispatchPerformanceSummary {
+  const from = new Date(`${period.from}T00:00:00.000Z`);
+  const to = new Date(`${period.to}T00:00:00.000Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(period.from) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(period.to) ||
+    Number.isNaN(from.getTime()) ||
+    Number.isNaN(to.getTime()) ||
+    from.toISOString().slice(0, 10) !== period.from ||
+    to.toISOString().slice(0, 10) !== period.to ||
+    period.from > period.to
+  )
+    throw new Error("Performance period must be a valid inclusive date range.");
+
+  const closed = jobs.filter(
+    (job) =>
+      job.completion &&
+      isDateWithinPeriod(job.completion.closedAt, period),
+  );
+  const laneStats = new Map<string, DispatchLanePerformance>();
+  const driverStats = new Map<Id, DispatchDriverPerformance>();
+  let deliveredTrips = 0;
+  let exceptions = 0;
+  let lateArrivals = 0;
+  let plannedDistanceKm = 0;
+  let actualDistanceKm = 0;
+  let fuelUsedLitres = 0;
+  let fuelRecords = 0;
+  let totalDelayMinutes = 0;
+
+  for (const job of closed) {
+    const completion = job.completion;
+    if (!completion) continue;
+    const actualDistance = completion.actualDistanceKm;
+    const fuel = completion.fuelUsedLitres ?? 0;
+    if (completion.fuelUsedLitres !== undefined) fuelRecords += 1;
+    const arrival = Date.parse(completion.actualArrivalAt);
+    const scheduledEnd = Date.parse(job.endsAt);
+    const delayMinutes =
+      Number.isFinite(arrival) && Number.isFinite(scheduledEnd)
+        ? Math.max(0, (arrival - scheduledEnd) / 60_000)
+        : 0;
+    const hadException =
+      completion.outcome !== "delivered" || Boolean(completion.exceptionNotes);
+    if (completion.outcome === "delivered") deliveredTrips += 1;
+    if (hadException) exceptions += 1;
+    if (delayMinutes > 0) lateArrivals += 1;
+    plannedDistanceKm += job.distanceKm;
+    actualDistanceKm += actualDistance;
+    fuelUsedLitres += fuel;
+    totalDelayMinutes += delayMinutes;
+
+    const lane = `${job.origin} → ${job.destination}`;
+    const laneStat = laneStats.get(lane) ?? {
+      lane,
+      trips: 0,
+      plannedDistanceKm: 0,
+      actualDistanceKm: 0,
+      fuelUsedLitres: 0,
+      exceptions: 0,
+    };
+    laneStat.trips += 1;
+    laneStat.plannedDistanceKm += job.distanceKm;
+    laneStat.actualDistanceKm += actualDistance;
+    laneStat.fuelUsedLitres += fuel;
+    if (hadException) laneStat.exceptions += 1;
+    laneStats.set(lane, laneStat);
+
+    if (job.driverId) {
+      const driverStat = driverStats.get(job.driverId) ?? {
+        driverId: job.driverId,
+        trips: 0,
+        actualDistanceKm: 0,
+        fuelUsedLitres: 0,
+        lateArrivals: 0,
+        exceptions: 0,
+      };
+      driverStat.trips += 1;
+      driverStat.actualDistanceKm += actualDistance;
+      driverStat.fuelUsedLitres += fuel;
+      if (delayMinutes > 0) driverStat.lateArrivals += 1;
+      if (hadException) driverStat.exceptions += 1;
+      driverStats.set(job.driverId, driverStat);
+    }
+  }
+
+  const distanceVarianceKm = actualDistanceKm - plannedDistanceKm;
+  return {
+    period,
+    closedTrips: closed.length,
+    deliveredTrips,
+    exceptions,
+    lateArrivals,
+    plannedDistanceKm,
+    actualDistanceKm,
+    distanceVarianceKm,
+    distanceVariancePercent: plannedDistanceKm
+      ? (distanceVarianceKm / plannedDistanceKm) * 100
+      : 0,
+    fuelRecords,
+    fuelUsedLitres,
+    fuelLitresPer100Km: fuelRecords && actualDistanceKm
+      ? (fuelUsedLitres / actualDistanceKm) * 100
+      : undefined,
+    averageDelayMinutes: closed.length
+      ? totalDelayMinutes / closed.length
+      : 0,
+    lanes: [...laneStats.values()].sort(
+      (a, b) => b.trips - a.trips || a.lane.localeCompare(b.lane),
+    ),
+    drivers: [...driverStats.values()].sort(
+      (a, b) => b.trips - a.trips || a.driverId.localeCompare(b.driverId),
+    ),
+  };
+}
+
+export function dispatchPerformanceToCsv(
+  report: DispatchPerformanceSummary,
+): string {
+  const rows = [
+    ["FleetWise dispatch performance", `${report.period.from} to ${report.period.to}`],
+    ["Closed trips", report.closedTrips],
+    ["Delivered", report.deliveredTrips],
+    ["Exceptions", report.exceptions],
+    ["Late arrivals", report.lateArrivals],
+    ["Planned distance km", report.plannedDistanceKm.toFixed(1)],
+    ["Actual distance km", report.actualDistanceKm.toFixed(1)],
+    ["Distance variance km", report.distanceVarianceKm.toFixed(1)],
+    ["Fuel records", report.fuelRecords],
+    ["Fuel used litres", report.fuelUsedLitres.toFixed(1)],
+    ["Fuel litres per 100 km", report.fuelLitresPer100Km?.toFixed(2) ?? "n/a"],
+    [],
+    [
+      "Route",
+      "Trips",
+      "Planned distance km",
+      "Actual distance km",
+      "Fuel used litres",
+      "Exceptions",
+    ],
+    ...report.lanes.map((lane) => [
+      lane.lane,
+      lane.trips,
+      lane.plannedDistanceKm.toFixed(1),
+      lane.actualDistanceKm.toFixed(1),
+      lane.fuelUsedLitres.toFixed(1),
+      lane.exceptions,
+    ]),
+    [],
+    ["Driver ID", "Trips", "Actual distance km", "Fuel used litres", "Late arrivals", "Exceptions"],
+    ...report.drivers.map((driver) => [
+      driver.driverId,
+      driver.trips,
+      driver.actualDistanceKm.toFixed(1),
+      driver.fuelUsedLitres.toFixed(1),
+      driver.lateArrivals,
+      driver.exceptions,
+    ]),
+  ];
+  return rows.map((row) => row.map((cell) => csvCell(cell ?? "")).join(",")).join("\r\n");
 }
 
 export interface InsurancePolicy {
