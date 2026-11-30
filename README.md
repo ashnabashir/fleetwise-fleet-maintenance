@@ -8,7 +8,7 @@ The project is intentionally self-contained: it uses fictional demonstration rec
 
 - Fleet dashboard with availability, overdue service, open safety issues, operating cost, and current work
 - Vehicle register with assignment, status, odometer, plate, and defect visibility
-- Date- and distance-based preventive maintenance forecasting with configurable warning windows
+- Preventive plans with date, distance and engine-hour triggers, warning windows, checklist templates, vehicle assignments, and bundled work-order creation
 - Inspection history and a defect register that distinguishes safety-related findings
 - Work orders with parts, labor, discount, tax, priorities, and controlled status transitions
 - Full-to-full fuel efficiency calculations and configurable anomaly detection
@@ -55,6 +55,8 @@ The archive is written next to the repository as `fleetwise-submission.zip`.
 
 A schedule may use elapsed time, distance, or both. The next date is `last service date + interval days`; the next odometer is `last service odometer + interval distance`. If either active dimension is past due, the schedule is overdue. If either is inside the larger of the schedule-specific and fleet-wide warning window, it is due soon. Overdue always wins over due soon.
 
+The Preventive plans page supports reusable maintenance policies across selected vehicles. Plans can trigger when any configured interval is reached or only after all configured intervals are reached. Before a linked service completion, meter intervals start at the vehicle's current recorded readings; future intervals use readings captured at completion. Due assignments can be bundled into one draft work order per vehicle, and completed linked orders can be recorded as maintenance history.
+
 ### Fuel efficiency and anomalies
 
 Efficiency requires two consecutive full-tank records with increasing odometers. It is calculated as `liters / distance × 100`. A record is flagged when its efficiency deviates from that vehicle's usable-record average by more than the configured percentage. Non-increasing odometers and invalid volumes are also flagged. Flags are review prompts, not allegations of fuel misuse.
@@ -73,6 +75,8 @@ Data is serialized under `fleetwise.state.v1` in local storage. A failed parse o
 
 All names, identifiers, VINs, addresses, contact details, and events in the seed are fictional. Email addresses use reserved example domains. No telemetry, analytics, authentication, cookies, external fonts, paid services, or remote APIs are used.
 
+The GitHub `origin` points to the candidate-owned repository and contains no embedded credentials. Commits use the candidate's GitHub username and privacy-preserving noreply address.
+
 ## Project map
 
 - `src/domain/types.ts` — normalized domain contracts
@@ -81,6 +85,7 @@ All names, identifiers, VINs, addresses, contact details, and events in the seed
 - `src/data/seed.ts` — fictional demonstration state
 - `src/data/FleetContext.tsx` — local repository and mutation boundary
 - `src/services/` — operational policy services for planning, work, inspections, inventory, assignments, compliance, meters, lifecycle, fuel, and EV energy
+- `src/features/MaintenancePlansPage.tsx` — preventive policy editing, fleet forecasts, bundled work orders, and completion capture
 - `src/App.tsx` — routed feature views and shared UI
 - `src/App.css` — responsive visual system
 - `src/domain/rules.test.ts` — business-rule tests

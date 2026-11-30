@@ -14,7 +14,7 @@ const rules = [
   ['GitHub token', /\bgh[pousr]_[A-Za-z0-9_]{30,}\b/g],
   ['AWS access key', /\bAKIA[0-9A-Z]{16}\b/g],
   ['JWT-like token', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
-  ['non-example email', /\b[A-Z0-9._%+-]+@(?![A-Z0-9.-]*\bexample(?:\.com|\.org|\.net|\.invalid)\b)[A-Z0-9.-]+\.[A-Z]{2,}\b/gi],
+  ['non-example email', /(?<![A-Z0-9._%+-])(?!229066835\+ashnabashir@users\.noreply\.github\.com\b)[A-Z0-9._%+-]+@(?![A-Z0-9.-]*\bexample(?:\.com|\.org|\.net|\.invalid)\b)[A-Z0-9.-]+\.[A-Z]{2,}\b/gi],
 ]
 
 async function walk(directory) {

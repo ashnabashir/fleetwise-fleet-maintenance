@@ -98,9 +98,15 @@ export function forecastMaintenancePlan(
     });
   }
   if (plan.intervalKm) {
-    const baseline = completion?.odometerKm ?? 0;
+    const baseline = completion
+      ? completion.odometerKm
+      : vehicle.odometerKm;
     const current = meter?.odometerKm ?? vehicle.odometerKm;
-    if (Number.isFinite(current)) {
+    if (
+      typeof baseline === "number" &&
+      Number.isFinite(baseline) &&
+      Number.isFinite(current)
+    ) {
       const dueAt = baseline + plan.intervalKm;
       const remaining = dueAt - current;
       dimensions.push({
@@ -113,18 +119,23 @@ export function forecastMaintenancePlan(
       });
     }
   }
-  if (plan.intervalEngineHours && meter?.engineHours !== undefined) {
-    const baseline = completion?.engineHours ?? 0;
-    const dueAt = baseline + plan.intervalEngineHours;
-    const remaining = dueAt - meter.engineHours;
-    dimensions.push({
-      kind: "engine-hours",
-      dueAt,
-      current: meter.engineHours,
-      remaining,
-      warning: plan.warningEngineHours ?? 0,
-      status: dimensionStatus(remaining, plan.warningEngineHours ?? 0),
-    });
+  if (plan.intervalEngineHours) {
+    const baseline = completion
+      ? completion.engineHours
+      : vehicle.engineHours;
+    const current = meter?.engineHours ?? vehicle.engineHours;
+    if (baseline !== undefined && Number.isFinite(current)) {
+      const dueAt = baseline + plan.intervalEngineHours;
+      const remaining = dueAt - current;
+      dimensions.push({
+        kind: "engine-hours",
+        dueAt,
+        current,
+        remaining,
+        warning: plan.warningEngineHours ?? 0,
+        status: dimensionStatus(remaining, plan.warningEngineHours ?? 0),
+      });
+    }
   }
   if (!dimensions.length)
     return {
@@ -257,7 +268,12 @@ export function workOrderFromPlanBundle(
         ? bundle.items[0].plan.name
         : `${bundle.items.length} scheduled services`,
     description: bundle.items
-      .map((item) => `${item.plan.name}: ${item.plan.description}`)
+      .map((item) => {
+        const checklist = item.plan.checklist.length
+          ? `\nChecklist:\n${item.plan.checklist.map((task) => `- ${task}`).join("\n")}`
+          : "";
+        return `${item.plan.name}: ${item.plan.description}${checklist}`;
+      })
       .join("\n"),
     priority: bundle.highestPriority ?? "medium",
     status: "draft",

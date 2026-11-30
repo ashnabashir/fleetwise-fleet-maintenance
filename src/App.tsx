@@ -80,6 +80,7 @@ import {
   ReservationsPage,
   TelematicsImportPage,
 } from "./features/PersistentWorkflows";
+import { MaintenancePlansPage } from "./features/MaintenancePlansPage";
 import { EnterpriseOperationsPage } from "./pages/EnterpriseOperationsPage";
 import "./App.css";
 
@@ -144,6 +145,10 @@ const titles: Record<string, { title: string; subtitle: string }> = {
     title: "Maintenance control",
     subtitle: "Work board, approvals, estimates and technicians",
   },
+  "/maintenance-plans": {
+    title: "Maintenance plans",
+    subtitle: "Preventive policies, forecasts and bundled work",
+  },
   "/data-center": {
     title: "Data center",
     subtitle: "Imports, reports, audit history and recovery",
@@ -195,6 +200,11 @@ const nav = [
   { to: "/inventory", label: "Parts & purchasing", icon: Warehouse },
   { to: "/components", label: "Tires & batteries", icon: Disc3 },
   { to: "/maintenance-control", label: "Maintenance control", icon: Wrench },
+  {
+    to: "/maintenance-plans",
+    label: "Preventive plans",
+    icon: ClipboardCheck,
+  },
   { to: "/drivers", label: "Drivers", icon: Users },
   { to: "/compliance", label: "Compliance", icon: FileCheck2 },
   { to: "/energy", label: "Energy controls", icon: Zap },
@@ -1459,6 +1469,10 @@ export default function App() {
           <Route
             path="/maintenance-control"
             element={<MaintenanceControlPage />}
+          />
+          <Route
+            path="/maintenance-plans"
+            element={<MaintenancePlansPage />}
           />
           <Route path="/data-center" element={<DataCenterPage />} />
           <Route path="/access" element={<AccessPage />} />

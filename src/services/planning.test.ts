@@ -111,10 +111,63 @@ describe("maintenance planning", () => {
         intervalEngineHours: 500,
       },
       vehicle,
-      [],
+      [
+        {
+          id: "completion-without-engine-meter",
+          planId: plan.id,
+          vehicleId: vehicle.id,
+          completedAt: "2026-01-01T00:00:00Z",
+          odometerKm: vehicle.odometerKm,
+        },
+      ],
       undefined,
     );
     expect(result.status).toBe("unknown");
+  });
+
+  it("starts meter intervals from the current vehicle readings without telematics", () => {
+    const result = forecastMaintenancePlan(
+      { ...plan, intervalDays: undefined },
+      { ...vehicle, odometerKm: 51000, engineHours: 1200 },
+      [],
+      undefined,
+      new Date("2026-02-01T00:00:00Z"),
+    );
+    expect(result.status).toBe("current");
+    expect(
+      result.dimensions.find((dimension) => dimension.kind === "distance")
+        ?.remaining,
+    ).toBe(10000);
+    expect(
+      result.dimensions.find((dimension) => dimension.kind === "engine-hours")
+        ?.remaining,
+    ).toBe(500);
+  });
+
+  it("leaves an engine-hours trigger unknown when completion lacks that reading", () => {
+    const result = forecastMaintenancePlan(
+      {
+        ...plan,
+        intervalDays: undefined,
+        intervalKm: undefined,
+        warningDays: undefined,
+        warningKm: undefined,
+      },
+      vehicle,
+      [
+        {
+          id: "completion-without-engine-meter",
+          planId: plan.id,
+          vehicleId: vehicle.id,
+          completedAt: "2026-01-01T00:00:00Z",
+          odometerKm: vehicle.odometerKm,
+        },
+      ],
+      undefined,
+      new Date("2026-02-01T00:00:00Z"),
+    );
+    expect(result.status).toBe("unknown");
+    expect(result.dimensions).toHaveLength(0);
   });
 
   it("forecasts and bundles fleet work", () => {
@@ -152,6 +205,8 @@ describe("maintenance planning", () => {
     );
     expect(order.scheduleIds).toEqual([plan.id]);
     expect(order.labor[0].hours).toBe(2);
+    expect(order.description).toContain("- Change oil");
+    expect(order.description).toContain("- Inspect brakes");
   });
 
   it("validates plans with actionable errors", () => {

@@ -3,10 +3,10 @@
 ## Repository
 
 - [ ] Git status is understood and intended files are committed.
-- [ ] Commit author uses a fictional-safe `example.invalid` email.
-- [ ] No credential-bearing remote is configured.
+- [ ] Commit author matches the candidate GitHub account and uses its privacy-preserving noreply address.
+- [ ] `origin` points to the candidate-owned repository and contains no embedded credentials.
 - [ ] `.gitignore` excludes dependencies, build output, coverage, logs, and local environment files.
-- [ ] Archive contains `.git` history and excludes `node_modules`, `dist`, and coverage.
+- [ ] Archive contains `.git` history and excludes `node_modules`, `dist`, coverage, environment files, older archives, and credentials.
 
 ## Sensitive data
 

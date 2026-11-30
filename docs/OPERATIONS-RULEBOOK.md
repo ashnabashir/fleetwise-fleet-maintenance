@@ -24,6 +24,8 @@ Plans can trigger by elapsed days, kilometers, engine hours, or combinations. `a
 
 Forecasting retains each dimension so users can understand why work is due. Unknown meter dimensions do not manufacture a due value. Due and overdue items may be bundled per vehicle when they fall within configurable time or distance windows.
 
+Before a plan has a linked completion, distance and engine-hour intervals start from the vehicle's current recorded meters. After completion, each meter interval starts from the readings captured for that work; a missing completion reading leaves that dimension unknown instead of assuming a zero meter.
+
 A plan completion can only be produced by a completed work order that links the plan. This prevents a cancelled or unrelated order from resetting maintenance history.
 
 ## Inspections and defects
