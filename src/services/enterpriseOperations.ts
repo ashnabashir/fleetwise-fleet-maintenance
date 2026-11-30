@@ -57,12 +57,29 @@ export interface DispatchPerformancePeriod {
   to: ISODate;
 }
 
+export interface DispatchPerformanceComparison {
+  metric:
+    | "on-time-rate"
+    | "exception-trips"
+    | "distance-variance"
+    | "fuel-efficiency";
+  current: number;
+  previous: number;
+  difference: number;
+  percentChange?: number;
+  unit: "percentage-points" | "trips" | "percent" | "litres-per-100-km";
+  higherIsBetter: boolean;
+}
+
 export interface DispatchLanePerformance {
   lane: string;
   trips: number;
   plannedDistanceKm: number;
   actualDistanceKm: number;
+  fuelRecords: number;
+  fuelCoveragePercent: number;
   fuelUsedLitres: number;
+  fuelLitresPer100Km?: number;
   exceptions: number;
 }
 
@@ -70,9 +87,49 @@ export interface DispatchDriverPerformance {
   driverId: Id;
   trips: number;
   actualDistanceKm: number;
+  fuelRecords: number;
+  fuelCoveragePercent: number;
   fuelUsedLitres: number;
+  fuelLitresPer100Km?: number;
   lateArrivals: number;
   exceptions: number;
+}
+
+export interface DispatchTripIssue {
+  code: "late-arrival" | "distance-variance" | "delivery-outcome" | "operator-note";
+  severity: "warning" | "attention";
+  message: string;
+}
+
+export interface DispatchTripPerformance {
+  jobId: Id;
+  reference: string;
+  lane: string;
+  priority: Priority;
+  driverId?: Id;
+  vehicleId?: Id;
+  outcome: DispatchCompletionInput["outcome"];
+  closedAt: ISODate;
+  plannedStartAt: ISODate;
+  plannedEndAt: ISODate;
+  actualArrivalAt: ISODate;
+  plannedDistanceKm: number;
+  actualDistanceKm: number;
+  distanceVarianceKm: number;
+  distanceVariancePercent: number;
+  delayMinutes: number;
+  fuelUsedLitres?: number;
+  exceptionNotes?: string;
+  issues: DispatchTripIssue[];
+}
+
+export interface DispatchWeeklyPerformance {
+  weekStarting: ISODate;
+  trips: number;
+  onTimeTrips: number;
+  exceptions: number;
+  plannedDistanceKm: number;
+  actualDistanceKm: number;
 }
 
 export interface DispatchPerformanceSummary {
@@ -81,16 +138,25 @@ export interface DispatchPerformanceSummary {
   deliveredTrips: number;
   exceptions: number;
   lateArrivals: number;
+  onTimeTrips: number;
+  onTimePercent: number;
   plannedDistanceKm: number;
   actualDistanceKm: number;
   distanceVarianceKm: number;
   distanceVariancePercent: number;
   fuelRecords: number;
+  fuelCoveragePercent: number;
   fuelUsedLitres: number;
   fuelLitresPer100Km?: number;
   averageDelayMinutes: number;
+  tripsMissingVehicle: number;
+  tripsMissingDriver: number;
+  vehicleAssignmentCoveragePercent: number;
+  driverAssignmentCoveragePercent: number;
   lanes: DispatchLanePerformance[];
   drivers: DispatchDriverPerformance[];
+  weeks: DispatchWeeklyPerformance[];
+  trips: DispatchTripPerformance[];
 }
 
 export interface DispatchConflict {
@@ -773,21 +839,153 @@ function isDateWithinPeriod(date: string, period: DispatchPerformancePeriod) {
   return day >= period.from && day <= period.to;
 }
 
+function validDateRange(period: DispatchPerformancePeriod) {
+  const from = new Date(`${period.from}T00:00:00.000Z`);
+  const to = new Date(`${period.to}T00:00:00.000Z`);
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(period.from) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(period.to) &&
+    !Number.isNaN(from.getTime()) &&
+    !Number.isNaN(to.getTime()) &&
+    from.toISOString().slice(0, 10) === period.from &&
+    to.toISOString().slice(0, 10) === period.to &&
+    period.from <= period.to
+  );
+}
+
+export function previousDispatchPeriod(
+  period: DispatchPerformancePeriod,
+): DispatchPerformancePeriod {
+  if (!validDateRange(period))
+    throw new Error("Performance period must be a valid inclusive date range.");
+  const millisecondsPerDay = 24 * 60 * 60_000;
+  const from = new Date(`${period.from}T00:00:00.000Z`).getTime();
+  const to = new Date(`${period.to}T00:00:00.000Z`).getTime();
+  const durationDays = Math.round((to - from) / millisecondsPerDay) + 1;
+  const previousTo = from - millisecondsPerDay;
+  const previousFrom = previousTo - (durationDays - 1) * millisecondsPerDay;
+  return {
+    from: new Date(previousFrom).toISOString().slice(0, 10),
+    to: new Date(previousTo).toISOString().slice(0, 10),
+  };
+}
+
+function percentageChange(current: number, previous: number) {
+  return previous ? ((current - previous) / Math.abs(previous)) * 100 : undefined;
+}
+
+export function compareDispatchPerformance(
+  current: DispatchPerformanceSummary,
+  previous: DispatchPerformanceSummary,
+): DispatchPerformanceComparison[] {
+  const averageDistanceVariance = (report: DispatchPerformanceSummary) =>
+    report.trips.length
+      ? report.trips.reduce(
+          (total, trip) => total + Math.abs(trip.distanceVariancePercent),
+          0,
+        ) / report.trips.length
+      : 0;
+  const comparisons: DispatchPerformanceComparison[] = [
+    {
+      metric: "on-time-rate",
+      current: current.onTimePercent,
+      previous: previous.onTimePercent,
+      difference: current.onTimePercent - previous.onTimePercent,
+      unit: "percentage-points",
+      higherIsBetter: true,
+    },
+    {
+      metric: "exception-trips",
+      current: current.exceptions,
+      previous: previous.exceptions,
+      difference: current.exceptions - previous.exceptions,
+      percentChange: percentageChange(current.exceptions, previous.exceptions),
+      unit: "trips",
+      higherIsBetter: false,
+    },
+    {
+      metric: "distance-variance",
+      current: averageDistanceVariance(current),
+      previous: averageDistanceVariance(previous),
+      difference: averageDistanceVariance(current) - averageDistanceVariance(previous),
+      percentChange: percentageChange(
+        averageDistanceVariance(current),
+        averageDistanceVariance(previous),
+      ),
+      unit: "percent",
+      higherIsBetter: false,
+    },
+  ];
+  if (
+    current.fuelLitresPer100Km !== undefined &&
+    previous.fuelLitresPer100Km !== undefined
+  ) {
+    comparisons.push({
+      metric: "fuel-efficiency",
+      current: current.fuelLitresPer100Km,
+      previous: previous.fuelLitresPer100Km,
+      difference:
+        current.fuelLitresPer100Km - previous.fuelLitresPer100Km,
+      percentChange: percentageChange(
+        current.fuelLitresPer100Km,
+        previous.fuelLitresPer100Km,
+      ),
+      unit: "litres-per-100-km",
+      higherIsBetter: false,
+    });
+  }
+  return comparisons;
+}
+
+function mondayOfUtcWeek(date: string): ISODate {
+  const parsed = new Date(`${date.slice(0, 10)}T00:00:00.000Z`);
+  const daysSinceMonday = (parsed.getUTCDay() + 6) % 7;
+  parsed.setUTCDate(parsed.getUTCDate() - daysSinceMonday);
+  return parsed.toISOString().slice(0, 10);
+}
+
+function tripIssues(
+  completion: DispatchCompletion,
+  delayMinutes: number,
+  distanceVariancePercent: number,
+): DispatchTripIssue[] {
+  const issues: DispatchTripIssue[] = [];
+  if (completion.outcome !== "delivered") {
+    issues.push({
+      code: "delivery-outcome",
+      severity: "attention",
+      message: `Delivery outcome recorded as ${completion.outcome}.`,
+    });
+  }
+  if (delayMinutes > 0) {
+    issues.push({
+      code: "late-arrival",
+      severity: "warning",
+      message: `Arrival was ${Math.round(delayMinutes)} minutes after the planned end.`,
+    });
+  }
+  if (Math.abs(distanceVariancePercent) > 20) {
+    issues.push({
+      code: "distance-variance",
+      severity: "warning",
+      message: `Actual distance differed from plan by ${distanceVariancePercent.toFixed(1)}%.`,
+    });
+  }
+  if (completion.exceptionNotes) {
+    issues.push({
+      code: "operator-note",
+      severity: "attention",
+      message: completion.exceptionNotes,
+    });
+  }
+  return issues;
+}
+
 export function analyzeDispatchPerformance(
   jobs: DispatchJob[],
   period: DispatchPerformancePeriod,
 ): DispatchPerformanceSummary {
-  const from = new Date(`${period.from}T00:00:00.000Z`);
-  const to = new Date(`${period.to}T00:00:00.000Z`);
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(period.from) ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(period.to) ||
-    Number.isNaN(from.getTime()) ||
-    Number.isNaN(to.getTime()) ||
-    from.toISOString().slice(0, 10) !== period.from ||
-    to.toISOString().slice(0, 10) !== period.to ||
-    period.from > period.to
-  )
+  if (!validDateRange(period))
     throw new Error("Performance period must be a valid inclusive date range.");
 
   const closed = jobs.filter(
@@ -797,14 +995,19 @@ export function analyzeDispatchPerformance(
   );
   const laneStats = new Map<string, DispatchLanePerformance>();
   const driverStats = new Map<Id, DispatchDriverPerformance>();
+  const weekStats = new Map<ISODate, DispatchWeeklyPerformance>();
+  const trips: DispatchTripPerformance[] = [];
   let deliveredTrips = 0;
   let exceptions = 0;
   let lateArrivals = 0;
+  let onTimeTrips = 0;
   let plannedDistanceKm = 0;
   let actualDistanceKm = 0;
   let fuelUsedLitres = 0;
   let fuelRecords = 0;
   let totalDelayMinutes = 0;
+  let tripsMissingVehicle = 0;
+  let tripsMissingDriver = 0;
 
   for (const job of closed) {
     const completion = job.completion;
@@ -818,29 +1021,86 @@ export function analyzeDispatchPerformance(
       Number.isFinite(arrival) && Number.isFinite(scheduledEnd)
         ? Math.max(0, (arrival - scheduledEnd) / 60_000)
         : 0;
-    const hadException =
-      completion.outcome !== "delivered" || Boolean(completion.exceptionNotes);
+    const distanceVarianceKm = actualDistance - job.distanceKm;
+    const distanceVariancePercent = job.distanceKm
+      ? (distanceVarianceKm / job.distanceKm) * 100
+      : 0;
+    const issues = tripIssues(
+      completion,
+      delayMinutes,
+      distanceVariancePercent,
+    );
+    const hadException = issues.length > 0;
     if (completion.outcome === "delivered") deliveredTrips += 1;
     if (hadException) exceptions += 1;
     if (delayMinutes > 0) lateArrivals += 1;
+    else onTimeTrips += 1;
+    if (!job.vehicleId) tripsMissingVehicle += 1;
+    if (!job.driverId) tripsMissingDriver += 1;
     plannedDistanceKm += job.distanceKm;
     actualDistanceKm += actualDistance;
     fuelUsedLitres += fuel;
     totalDelayMinutes += delayMinutes;
+    const trip: DispatchTripPerformance = {
+      jobId: job.id,
+      reference: job.reference,
+      lane: `${job.origin} → ${job.destination}`,
+      priority: job.priority,
+      driverId: job.driverId,
+      vehicleId: job.vehicleId,
+      outcome: completion.outcome,
+      closedAt: completion.closedAt,
+      plannedStartAt: job.startsAt,
+      plannedEndAt: job.endsAt,
+      actualArrivalAt: completion.actualArrivalAt,
+      plannedDistanceKm: job.distanceKm,
+      actualDistanceKm: actualDistance,
+      distanceVarianceKm,
+      distanceVariancePercent,
+      delayMinutes,
+      fuelUsedLitres: completion.fuelUsedLitres,
+      exceptionNotes: completion.exceptionNotes,
+      issues,
+    };
+    trips.push(trip);
 
-    const lane = `${job.origin} → ${job.destination}`;
+    const weekStarting = mondayOfUtcWeek(completion.closedAt);
+    const week = weekStats.get(weekStarting) ?? {
+      weekStarting,
+      trips: 0,
+      onTimeTrips: 0,
+      exceptions: 0,
+      plannedDistanceKm: 0,
+      actualDistanceKm: 0,
+    };
+    week.trips += 1;
+    if (delayMinutes <= 0) week.onTimeTrips += 1;
+    if (hadException) week.exceptions += 1;
+    week.plannedDistanceKm += job.distanceKm;
+    week.actualDistanceKm += actualDistance;
+    weekStats.set(weekStarting, week);
+
+    const lane = trip.lane;
     const laneStat = laneStats.get(lane) ?? {
       lane,
       trips: 0,
       plannedDistanceKm: 0,
       actualDistanceKm: 0,
+      fuelRecords: 0,
+      fuelCoveragePercent: 0,
       fuelUsedLitres: 0,
+      fuelLitresPer100Km: undefined,
       exceptions: 0,
     };
     laneStat.trips += 1;
     laneStat.plannedDistanceKm += job.distanceKm;
     laneStat.actualDistanceKm += actualDistance;
     laneStat.fuelUsedLitres += fuel;
+    if (completion.fuelUsedLitres !== undefined) laneStat.fuelRecords += 1;
+    laneStat.fuelCoveragePercent = (laneStat.fuelRecords / laneStat.trips) * 100;
+    laneStat.fuelLitresPer100Km = laneStat.fuelRecords && laneStat.actualDistanceKm
+      ? (laneStat.fuelUsedLitres / laneStat.actualDistanceKm) * 100
+      : undefined;
     if (hadException) laneStat.exceptions += 1;
     laneStats.set(lane, laneStat);
 
@@ -849,13 +1109,23 @@ export function analyzeDispatchPerformance(
         driverId: job.driverId,
         trips: 0,
         actualDistanceKm: 0,
+        fuelRecords: 0,
+        fuelCoveragePercent: 0,
         fuelUsedLitres: 0,
+        fuelLitresPer100Km: undefined,
         lateArrivals: 0,
         exceptions: 0,
       };
       driverStat.trips += 1;
       driverStat.actualDistanceKm += actualDistance;
       driverStat.fuelUsedLitres += fuel;
+      if (completion.fuelUsedLitres !== undefined) driverStat.fuelRecords += 1;
+      driverStat.fuelCoveragePercent =
+        (driverStat.fuelRecords / driverStat.trips) * 100;
+      driverStat.fuelLitresPer100Km =
+        driverStat.fuelRecords && driverStat.actualDistanceKm
+          ? (driverStat.fuelUsedLitres / driverStat.actualDistanceKm) * 100
+          : undefined;
       if (delayMinutes > 0) driverStat.lateArrivals += 1;
       if (hadException) driverStat.exceptions += 1;
       driverStats.set(job.driverId, driverStat);
@@ -875,7 +1145,12 @@ export function analyzeDispatchPerformance(
     distanceVariancePercent: plannedDistanceKm
       ? (distanceVarianceKm / plannedDistanceKm) * 100
       : 0,
+    onTimeTrips,
+    onTimePercent: closed.length ? (onTimeTrips / closed.length) * 100 : 0,
     fuelRecords,
+    fuelCoveragePercent: closed.length
+      ? (fuelRecords / closed.length) * 100
+      : 0,
     fuelUsedLitres,
     fuelLitresPer100Km: fuelRecords && actualDistanceKm
       ? (fuelUsedLitres / actualDistanceKm) * 100
@@ -883,11 +1158,27 @@ export function analyzeDispatchPerformance(
     averageDelayMinutes: closed.length
       ? totalDelayMinutes / closed.length
       : 0,
+    tripsMissingVehicle,
+    tripsMissingDriver,
+    vehicleAssignmentCoveragePercent: closed.length
+      ? ((closed.length - tripsMissingVehicle) / closed.length) * 100
+      : 0,
+    driverAssignmentCoveragePercent: closed.length
+      ? ((closed.length - tripsMissingDriver) / closed.length) * 100
+      : 0,
     lanes: [...laneStats.values()].sort(
       (a, b) => b.trips - a.trips || a.lane.localeCompare(b.lane),
     ),
     drivers: [...driverStats.values()].sort(
       (a, b) => b.trips - a.trips || a.driverId.localeCompare(b.driverId),
+    ),
+    weeks: [...weekStats.values()].sort((a, b) =>
+      a.weekStarting.localeCompare(b.weekStarting),
+    ),
+    trips: trips.sort(
+      (a, b) =>
+        b.closedAt.localeCompare(a.closedAt) ||
+        a.reference.localeCompare(b.reference),
     ),
   };
 }
@@ -901,10 +1192,17 @@ export function dispatchPerformanceToCsv(
     ["Delivered", report.deliveredTrips],
     ["Exceptions", report.exceptions],
     ["Late arrivals", report.lateArrivals],
+    ["On-time trips", report.onTimeTrips],
+    ["On-time rate percent", report.onTimePercent.toFixed(1)],
     ["Planned distance km", report.plannedDistanceKm.toFixed(1)],
     ["Actual distance km", report.actualDistanceKm.toFixed(1)],
     ["Distance variance km", report.distanceVarianceKm.toFixed(1)],
     ["Fuel records", report.fuelRecords],
+    ["Fuel coverage percent", report.fuelCoveragePercent.toFixed(1)],
+    ["Vehicle assignment coverage percent", report.vehicleAssignmentCoveragePercent.toFixed(1)],
+    ["Driver assignment coverage percent", report.driverAssignmentCoveragePercent.toFixed(1)],
+    ["Trips missing vehicle assignment", report.tripsMissingVehicle],
+    ["Trips missing driver assignment", report.tripsMissingDriver],
     ["Fuel used litres", report.fuelUsedLitres.toFixed(1)],
     ["Fuel litres per 100 km", report.fuelLitresPer100Km?.toFixed(2) ?? "n/a"],
     [],
@@ -914,6 +1212,9 @@ export function dispatchPerformanceToCsv(
       "Planned distance km",
       "Actual distance km",
       "Fuel used litres",
+      "Fuel records",
+      "Fuel coverage percent",
+      "Fuel litres per 100 km",
       "Exceptions",
     ],
     ...report.lanes.map((lane) => [
@@ -922,17 +1223,87 @@ export function dispatchPerformanceToCsv(
       lane.plannedDistanceKm.toFixed(1),
       lane.actualDistanceKm.toFixed(1),
       lane.fuelUsedLitres.toFixed(1),
+      lane.fuelRecords,
+      lane.fuelCoveragePercent.toFixed(1),
+      lane.fuelLitresPer100Km?.toFixed(2) ?? "n/a",
       lane.exceptions,
     ]),
     [],
-    ["Driver ID", "Trips", "Actual distance km", "Fuel used litres", "Late arrivals", "Exceptions"],
+    [
+      "Driver ID",
+      "Trips",
+      "Actual distance km",
+      "Fuel used litres",
+      "Fuel records",
+      "Fuel coverage percent",
+      "Fuel litres per 100 km",
+      "Late arrivals",
+      "Exceptions",
+    ],
     ...report.drivers.map((driver) => [
       driver.driverId,
       driver.trips,
       driver.actualDistanceKm.toFixed(1),
       driver.fuelUsedLitres.toFixed(1),
+      driver.fuelRecords,
+      driver.fuelCoveragePercent.toFixed(1),
+      driver.fuelLitresPer100Km?.toFixed(2) ?? "n/a",
       driver.lateArrivals,
       driver.exceptions,
+    ]),
+    [],
+    [
+      "Week starting",
+      "Trips",
+      "On-time trips",
+      "Exceptions",
+      "Planned distance km",
+      "Actual distance km",
+    ],
+    ...report.weeks.map((week) => [
+      week.weekStarting,
+      week.trips,
+      week.onTimeTrips,
+      week.exceptions,
+      week.plannedDistanceKm.toFixed(1),
+      week.actualDistanceKm.toFixed(1),
+    ]),
+    [],
+    [
+      "Dispatch",
+      "Route",
+      "Priority",
+      "Outcome",
+      "Driver ID",
+      "Vehicle ID",
+      "Closed at",
+      "Planned end",
+      "Actual arrival",
+      "Delay minutes",
+      "Planned distance km",
+      "Actual distance km",
+      "Distance variance percent",
+      "Fuel used litres",
+      "Review issues",
+      "Operator notes",
+    ],
+    ...report.trips.map((trip) => [
+      trip.reference,
+      trip.lane,
+      trip.priority,
+      trip.outcome,
+      trip.driverId ?? "",
+      trip.vehicleId ?? "",
+      trip.closedAt,
+      trip.plannedEndAt,
+      trip.actualArrivalAt,
+      trip.delayMinutes.toFixed(0),
+      trip.plannedDistanceKm.toFixed(1),
+      trip.actualDistanceKm.toFixed(1),
+      trip.distanceVariancePercent.toFixed(1),
+      trip.fuelUsedLitres?.toFixed(1) ?? "",
+      trip.issues.map((issue) => issue.message).join("; "),
+      trip.exceptionNotes ?? "",
     ]),
   ];
   return rows.map((row) => row.map((cell) => csvCell(cell ?? "")).join(",")).join("\r\n");

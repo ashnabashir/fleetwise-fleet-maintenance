@@ -10,6 +10,7 @@ import {
   assignDispatch,
   budgetPosition,
   claimNetCost,
+  compareDispatchPerformance,
   analyzeDispatchPerformance,
   closeOutDispatch,
   completeRenewal,
@@ -18,10 +19,12 @@ import {
   dispatchPerformanceToCsv,
   finishIntegrationRun,
   planRenewals,
+  previousDispatchPeriod,
   transitionClaim,
   validateDispatchAssignment,
   validateDispatchCompletion,
   type AllocationRule,
+  type DispatchCompletionInput,
   type DispatchJob,
   type InsuranceClaim,
   type InsurancePolicy,
@@ -292,19 +295,113 @@ describe("routing and dispatch", () => {
     expect(report).toMatchObject({
       closedTrips: 1,
       deliveredTrips: 1,
+      exceptions: 1,
       lateArrivals: 1,
+      onTimeTrips: 0,
+      onTimePercent: 0,
       plannedDistanceKm: 80,
       actualDistanceKm: 100,
       distanceVarianceKm: 20,
+      fuelCoveragePercent: 100,
       fuelRecords: 1,
       fuelUsedLitres: 20,
       fuelLitresPer100Km: 20,
       averageDelayMinutes: 60,
-      lanes: [{ lane: "Depot → Customer", trips: 1 }],
-      drivers: [{ driverId: driver.id, trips: 1, lateArrivals: 1 }],
+      tripsMissingVehicle: 1,
+      tripsMissingDriver: 0,
+      vehicleAssignmentCoveragePercent: 0,
+      driverAssignmentCoveragePercent: 100,
+      lanes: [
+        {
+          lane: "Depot → Customer",
+          trips: 1,
+          fuelRecords: 1,
+          fuelCoveragePercent: 100,
+          fuelLitresPer100Km: 20,
+        },
+      ],
+      drivers: [
+        {
+          driverId: driver.id,
+          trips: 1,
+          fuelRecords: 1,
+          fuelCoveragePercent: 100,
+          fuelLitresPer100Km: 20,
+          lateArrivals: 1,
+        },
+      ],
+      weeks: [
+        {
+          weekStarting: "2025-12-29",
+          trips: 1,
+          onTimeTrips: 0,
+          exceptions: 1,
+        },
+      ],
+      trips: [
+        {
+          reference: "DSP-100",
+          delayMinutes: 60,
+          issues: expect.arrayContaining([
+            expect.objectContaining({ code: "late-arrival" }),
+            expect.objectContaining({ code: "distance-variance" }),
+          ]),
+        },
+      ],
     });
     expect(dispatchPerformanceToCsv(report)).toContain("Depot → Customer");
     expect(dispatchPerformanceToCsv(report)).toContain(driver.id);
+    expect(dispatchPerformanceToCsv(report)).toContain("Review issues");
+    expect(dispatchPerformanceToCsv(report)).toContain("Actual distance differed");
+    expect(dispatchPerformanceToCsv(report)).toContain(
+      "Vehicle assignment coverage percent",
+    );
+  });
+
+  it("segments weekly on-time trends and reports fuel coverage separately", () => {
+    const lateTrip = closeOutDispatch(
+      { ...job, status: "en-route" },
+      {
+        actualArrivalAt: "2026-01-01T13:00:00Z",
+        actualDistanceKm: 80,
+        outcome: "delivered",
+      },
+      "2026-01-02T00:00:00Z",
+    );
+    const onTimeTrip = closeOutDispatch(
+      {
+        ...job,
+        id: "job-next-week",
+        reference: "DSP-101",
+        startsAt: "2026-01-08T10:00:00Z",
+        endsAt: "2026-01-08T12:00:00Z",
+        status: "en-route",
+      },
+      {
+        actualArrivalAt: "2026-01-08T11:30:00Z",
+        actualDistanceKm: 75,
+        outcome: "delivered",
+      },
+      "2026-01-09T00:00:00Z",
+    );
+    const report = analyzeDispatchPerformance([lateTrip, onTimeTrip], {
+      from: "2026-01-01",
+      to: "2026-01-31",
+    });
+
+    expect(report).toMatchObject({
+      closedTrips: 2,
+      exceptions: 1,
+      lateArrivals: 1,
+      onTimeTrips: 1,
+      onTimePercent: 50,
+      fuelRecords: 0,
+      fuelCoveragePercent: 0,
+      weeks: [
+        { weekStarting: "2025-12-29", trips: 1, onTimeTrips: 0 },
+        { weekStarting: "2026-01-05", trips: 1, onTimeTrips: 1 },
+      ],
+    });
   });
 
   it("does not report fuel efficiency when actual fuel was not recorded", () => {
@@ -330,6 +427,111 @@ describe("routing and dispatch", () => {
       analyzeDispatchPerformance([], { from: "2026-02-30", to: "2026-01-01" }),
     ).toThrow(/valid inclusive date range/);
   });
+
+  it("builds an immediately preceding period with the same inclusive duration", () => {
+    expect(
+      previousDispatchPeriod({ from: "2026-03-01", to: "2026-03-07" }),
+    ).toEqual({ from: "2026-02-22", to: "2026-02-28" });
+    expect(() =>
+      previousDispatchPeriod({ from: "2026-02-30", to: "2026-03-01" }),
+    ).toThrow(/valid inclusive date range/);
+  });
+
+  it("compares service, exception, route and fuel metrics with correct direction", () => {
+    const completed = (
+      reference: string,
+      dispatchDate: string,
+      arrivalAt: string,
+      actualDistanceKm: number,
+      fuelUsedLitres: number,
+      outcome: DispatchCompletionInput["outcome"],
+      closedAt: string,
+      exceptionNotes?: string,
+    ) =>
+      closeOutDispatch(
+        {
+          ...job,
+          id: reference,
+          reference,
+          distanceKm: 100,
+          startsAt: `${dispatchDate}T08:00:00Z`,
+          endsAt: `${dispatchDate}T10:00:00Z`,
+          status: "en-route",
+        },
+        {
+          actualArrivalAt: arrivalAt,
+          actualDistanceKm,
+          fuelUsedLitres,
+          outcome,
+          exceptionNotes,
+        },
+        closedAt,
+      );
+    const current = analyzeDispatchPerformance(
+      [
+        completed(
+          "CURRENT",
+          "2026-03-01",
+          "2026-03-01T09:30:00Z",
+          100,
+          10,
+          "delivered",
+          "2026-03-01T11:00:00Z",
+        ),
+      ],
+      { from: "2026-03-01", to: "2026-03-07" },
+    );
+    const previous = analyzeDispatchPerformance(
+      [
+        completed(
+          "PREVIOUS",
+          "2026-02-22",
+          "2026-02-22T11:00:00Z",
+          120,
+          24,
+          "partial",
+          "2026-02-23T00:00:00Z",
+          "Customer received partial order",
+        ),
+      ],
+      { from: "2026-02-22", to: "2026-02-28" },
+    );
+    const comparison = compareDispatchPerformance(current, previous);
+
+    expect(comparison).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          metric: "on-time-rate",
+          current: 100,
+          previous: 0,
+          difference: 100,
+          higherIsBetter: true,
+        }),
+        expect.objectContaining({
+          metric: "exception-trips",
+          current: 0,
+          previous: 1,
+          difference: -1,
+          higherIsBetter: false,
+        }),
+        expect.objectContaining({
+          metric: "distance-variance",
+          current: 0,
+          previous: 20,
+          difference: -20,
+          higherIsBetter: false,
+        }),
+        expect.objectContaining({
+          metric: "fuel-efficiency",
+          current: 10,
+          previous: 20,
+          difference: -10,
+          higherIsBetter: false,
+        }),
+      ]),
+    );
+  });
+
 });
 
 describe("insurance policies and claims", () => {

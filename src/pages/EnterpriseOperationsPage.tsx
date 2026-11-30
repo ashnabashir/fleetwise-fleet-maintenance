@@ -53,12 +53,14 @@ import {
   budgetPosition,
   claimNetCost,
   closeOutDispatch,
+  compareDispatchPerformance,
   completeRenewal,
   createDispatchPlan,
   dispatchPlanToCsv,
   dispatchPerformanceToCsv,
   finishIntegrationRun,
   planRenewals,
+  previousDispatchPeriod,
   transitionClaim,
   validateDispatchAssignment,
   validateDispatchCompletion,
@@ -66,6 +68,7 @@ import {
   type AllocationRule,
   type DispatchJob,
   type DispatchCompletionInput,
+  type DispatchTripPerformance,
   type DispatchPerformanceSummary,
   type DispatchPlanningPolicy,
   type InsuranceClaim,
@@ -1423,9 +1426,11 @@ function DispatchWorkspace({
 function DispatchPerformancePanel({
   jobs,
   drivers,
+  vehicles,
 }: {
   jobs: DispatchJob[];
   drivers: ReturnType<typeof useOperations>["state"]["drivers"];
+  vehicles: Vehicle[];
 }) {
   const endDate = new Date().toISOString().slice(0, 10);
   const startDate = new Date(Date.now() - 29 * 24 * 60 * 60_000)
@@ -1434,18 +1439,26 @@ function DispatchPerformancePanel({
   const [from, setFrom] = useState(startDate);
   const [to, setTo] = useState(endDate);
   const [report, setReport] = useState<DispatchPerformanceSummary>();
+  const [previousReport, setPreviousReport] =
+    useState<DispatchPerformanceSummary>();
   const [error, setError] = useState<string>();
+  const [issueFilter, setIssueFilter] = useState("all");
 
   useEffect(() => {
     setReport(undefined);
+    setPreviousReport(undefined);
   }, [jobs]);
 
   const generateReport = () => {
     try {
-      setReport(analyzeDispatchPerformance(jobs, { from, to }));
+      const period = { from, to };
+      const previousPeriod = previousDispatchPeriod(period);
+      setReport(analyzeDispatchPerformance(jobs, period));
+      setPreviousReport(analyzeDispatchPerformance(jobs, previousPeriod));
       setError(undefined);
     } catch (reason) {
       setReport(undefined);
+      setPreviousReport(undefined);
       setError(
         reason instanceof Error
           ? reason.message
@@ -1471,6 +1484,23 @@ function DispatchPerformancePanel({
 
   const driverName = (driverId: Id) =>
     drivers.find((driver) => driver.id === driverId)?.displayName ?? driverId;
+  const vehicleName = (vehicleId?: Id) =>
+    vehicles.find((vehicle) => vehicle.id === vehicleId)?.unitNumber ??
+    vehicleId ??
+    "Not assigned";
+  const exceptionTrips = report?.trips.filter(
+    (trip) =>
+      trip.issues.length > 0 &&
+      (issueFilter === "all" ||
+        trip.issues.some((issue) => issue.code === issueFilter)),
+  ) ?? [];
+  const assignmentGaps = report?.trips.filter(
+    (trip) => !trip.vehicleId || !trip.driverId,
+  ) ?? [];
+  const formatDistanceVariance = (trip: DispatchTripPerformance) =>
+    `${trip.distanceVarianceKm >= 0 ? "+" : ""}${trip.distanceVarianceKm.toFixed(1)} km`;
+  const formatFuelRate = (rate?: number) =>
+    rate === undefined ? "Not recorded" : `${rate.toFixed(1)} L/100 km`;
 
   return (
     <section className="dispatch-performance">
@@ -1525,6 +1555,13 @@ function DispatchPerformancePanel({
                   tone="green"
                 />
                 <SummaryCard
+                  icon={<CalendarClock />}
+                  label="On-time arrival"
+                  value={`${report.onTimePercent.toFixed(1)}%`}
+                  note={`${report.onTimeTrips} of ${report.closedTrips} trips met window`}
+                  tone={report.onTimePercent >= 90 ? "green" : "amber"}
+                />
+                <SummaryCard
                   icon={<AlertCircle />}
                   label="Exceptions"
                   value={report.exceptions}
@@ -1545,9 +1582,209 @@ function DispatchPerformancePanel({
                       ? "Not recorded"
                       : `${report.fuelLitresPer100Km.toFixed(1)} L/100 km`
                   }
-                  note={`${report.fuelRecords} fuel record${report.fuelRecords === 1 ? "" : "s"} · ${report.fuelUsedLitres.toFixed(1)} L`}
+                  note={`${report.fuelCoveragePercent.toFixed(0)}% coverage · ${report.fuelRecords} record${report.fuelRecords === 1 ? "" : "s"}`}
                 />
               </div>
+              {previousReport ? (
+                <Panel
+                  title="Period-over-period comparison"
+                  note={`${report.period.from} – ${report.period.to} compared with ${previousReport.period.from} – ${previousReport.period.to}. Rates use percentage-point changes; fuel comparison appears only when both periods have measurements.`}
+                >
+                  <div className="dispatch-comparison-grid">
+                    {compareDispatchPerformance(report, previousReport).map(
+                      (comparison) => {
+                        const favorable =
+                          comparison.difference === 0
+                            ? "unchanged"
+                            : (comparison.difference > 0) ===
+                                comparison.higherIsBetter
+                              ? "improved"
+                              : "worsened";
+                        const displayCurrentValue = (value: number) => {
+                          if (comparison.metric === "exception-trips")
+                            return value.toLocaleString();
+                          if (
+                            comparison.metric === "on-time-rate" ||
+                            comparison.metric === "distance-variance"
+                          )
+                            return `${value.toFixed(1)}%`;
+                          if (comparison.metric === "fuel-efficiency")
+                            return `${value.toFixed(1)} L/100 km`;
+                          return value.toFixed(1);
+                        };
+                        const displayDifference = (value: number) => {
+                          if (comparison.metric === "exception-trips")
+                            return `${value > 0 ? "+" : ""}${value.toLocaleString()} trips`;
+                          if (
+                            comparison.metric === "on-time-rate" ||
+                            comparison.metric === "distance-variance"
+                          )
+                            return `${value > 0 ? "+" : ""}${value.toFixed(1)} pp`;
+                          if (comparison.metric === "fuel-efficiency")
+                            return `${value > 0 ? "+" : ""}${value.toFixed(1)} L/100 km`;
+                          return value.toFixed(1);
+                        };
+                        return (
+                          <article
+                            className={`dispatch-comparison-card ${favorable}`}
+                            key={comparison.metric}
+                          >
+                            <span>
+                              {labelize(comparison.metric).replace("On Time", "On-time")}
+                            </span>
+                            <strong>
+                              {displayCurrentValue(comparison.current)}
+                            </strong>
+                            <small>
+                              Previous {displayCurrentValue(comparison.previous)} ·{" "}
+                              {favorable}
+                            </small>
+                            <small>
+                              Change {displayDifference(comparison.difference)}
+                            </small>
+                          </article>
+                        );
+                      },
+                    )}
+                  </div>
+                </Panel>
+              ) : null}
+              <Panel
+                title="Trip record completeness"
+                note="Assignment and fuel coverage help distinguish operational gaps from missing measurements."
+              >
+                <div className="dispatch-completeness-grid">
+                  {[
+                    {
+                      label: "Vehicle assignment",
+                      value: report.vehicleAssignmentCoveragePercent,
+                      missing: report.tripsMissingVehicle,
+                    },
+                    {
+                      label: "Driver assignment",
+                      value: report.driverAssignmentCoveragePercent,
+                      missing: report.tripsMissingDriver,
+                    },
+                    {
+                      label: "Fuel measurement",
+                      value: report.fuelCoveragePercent,
+                      missing: report.closedTrips - report.fuelRecords,
+                    },
+                  ].map((item) => (
+                    <article
+                      className="dispatch-completeness-item"
+                      key={item.label}
+                    >
+                      <div>
+                        <strong>{item.label}</strong>
+                        <span>{item.value.toFixed(0)}% recorded</span>
+                      </div>
+                      <div
+                        className="dispatch-completeness-meter"
+                        role="progressbar"
+                        aria-label={`${item.label} coverage`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={item.value}
+                      >
+                        <span
+                          style={{
+                            width: `${Math.min(100, Math.max(0, item.value))}%`,
+                          }}
+                        />
+                      </div>
+                      <small>
+                        {item.missing} of {report.closedTrips} trip
+                        {report.closedTrips === 1 ? "" : "s"} missing
+                      </small>
+                    </article>
+                  ))}
+                </div>
+                {assignmentGaps.length ? (
+                  <div className="dispatch-data-gaps">
+                    <strong>
+                      {assignmentGaps.length} trip
+                      {assignmentGaps.length === 1 ? "" : "s"} missing assignment
+                      records
+                    </strong>
+                    <ul>
+                      {assignmentGaps.map((trip) => (
+                        <li key={trip.jobId}>
+                          <span>{trip.reference}</span>
+                          {" · "}
+                          {trip.lane}
+                          {" — "}
+                          {!trip.vehicleId ? "vehicle" : ""}
+                          {!trip.vehicleId && !trip.driverId ? " and " : ""}
+                          {!trip.driverId ? "driver" : ""}
+                          {" not recorded"}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="dispatch-completeness-note">
+                    All closed trips have both a vehicle and driver reference.
+                    Missing fuel measurements remain separate from assignment
+                    completeness.
+                  </p>
+                )}
+              </Panel>
+              <Panel
+                title="Weekly dispatch trend"
+                note="On-time share and route distance by week of close-out."
+              >
+                {report.weeks.length ? (
+                  <div className="dispatch-week-trends">
+                    {report.weeks.map((week) => {
+                      const onTimePercent = week.trips
+                        ? (week.onTimeTrips / week.trips) * 100
+                        : 0;
+                      return (
+                        <article
+                          className="dispatch-week-row"
+                          key={week.weekStarting}
+                        >
+                          <div className="dispatch-week-label">
+                            <strong>
+                              Week of{" "}
+                              {new Date(
+                                `${week.weekStarting}T00:00:00`,
+                              ).toLocaleDateString()}
+                            </strong>
+                            <span>
+                              {week.trips} trip{week.trips === 1 ? "" : "s"} ·{" "}
+                              {week.exceptions} exception
+                              {week.exceptions === 1 ? "" : "s"}
+                            </span>
+                          </div>
+                          <div className="dispatch-week-meter">
+                            <div
+                              className={
+                                onTimePercent >= 90
+                                  ? "dispatch-week-meter-fill on-target"
+                                  : "dispatch-week-meter-fill"
+                              }
+                              style={{ width: `${onTimePercent}%` }}
+                              role="img"
+                              aria-label={`${onTimePercent.toFixed(0)} percent of trips on time`}
+                            />
+                          </div>
+                          <div className="dispatch-week-values">
+                            <strong>{onTimePercent.toFixed(0)}% on time</strong>
+                            <span>
+                              {week.plannedDistanceKm.toFixed(0)} planned /{" "}
+                              {week.actualDistanceKm.toFixed(0)} actual km
+                            </span>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p>No weekly trend data is available for this period.</p>
+                )}
+              </Panel>
               <div className="dispatch-performance-tables">
                 <div className="dispatch-performance-table-wrap">
                   <h3>Route lanes</h3>
@@ -1558,6 +1795,8 @@ function DispatchPerformancePanel({
                           <th scope="col">Lane</th>
                           <th scope="col">Trips</th>
                           <th scope="col">Planned / actual km</th>
+                          <th scope="col">Fuel rate</th>
+                          <th scope="col">Fuel coverage</th>
                           <th scope="col">Exceptions</th>
                         </tr>
                       </thead>
@@ -1570,6 +1809,8 @@ function DispatchPerformancePanel({
                               {lane.plannedDistanceKm.toFixed(1)} /{" "}
                               {lane.actualDistanceKm.toFixed(1)}
                             </td>
+                            <td>{formatFuelRate(lane.fuelLitresPer100Km)}</td>
+                            <td>{lane.fuelCoveragePercent.toFixed(0)}%</td>
                             <td>{lane.exceptions}</td>
                           </tr>
                         ))}
@@ -1588,6 +1829,8 @@ function DispatchPerformancePanel({
                           <th scope="col">Driver</th>
                           <th scope="col">Trips</th>
                           <th scope="col">Actual km</th>
+                          <th scope="col">Fuel rate</th>
+                          <th scope="col">Fuel coverage</th>
                           <th scope="col">Late</th>
                           <th scope="col">Exceptions</th>
                         </tr>
@@ -1598,6 +1841,8 @@ function DispatchPerformancePanel({
                             <th scope="row">{driverName(driver.driverId)}</th>
                             <td>{driver.trips}</td>
                             <td>{driver.actualDistanceKm.toFixed(1)}</td>
+                            <td>{formatFuelRate(driver.fuelLitresPer100Km)}</td>
+                            <td>{driver.fuelCoveragePercent.toFixed(0)}%</td>
                             <td>{driver.lateArrivals}</td>
                             <td>{driver.exceptions}</td>
                           </tr>
@@ -1609,6 +1854,101 @@ function DispatchPerformancePanel({
                   )}
                 </div>
               </div>
+              <Panel
+                title="Trip exception review"
+                note={`${exceptionTrips.length} matching trip${exceptionTrips.length === 1 ? "" : "s"} flagged for operator review. Flags are informational and do not change dispatch status.`}
+                action={
+                  <label className="dispatch-exception-filter">
+                    <span>Show</span>
+                    <select
+                      value={issueFilter}
+                      onChange={(event) => setIssueFilter(event.target.value)}
+                    >
+                      <option value="all">All issues</option>
+                      <option value="delivery-outcome">Delivery outcome</option>
+                      <option value="late-arrival">Late arrival</option>
+                      <option value="distance-variance">Distance variance</option>
+                      <option value="operator-note">Operator notes</option>
+                    </select>
+                  </label>
+                }
+              >
+                {exceptionTrips.length ? (
+                  <div className="dispatch-performance-table-wrap dispatch-exception-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th scope="col">Dispatch</th>
+                          <th scope="col">Route</th>
+                          <th scope="col">Outcome</th>
+                          <th scope="col">Vehicle / driver</th>
+                          <th scope="col">Distance variance</th>
+                          <th scope="col">Review details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {exceptionTrips.map((trip) => (
+                          <tr key={trip.jobId}>
+                            <th scope="row">
+                              <strong>{trip.reference}</strong>
+                              <small>
+                                {new Date(trip.closedAt).toLocaleDateString()}
+                              </small>
+                            </th>
+                            <td>{trip.lane}</td>
+                            <td>
+                              <Pill value={trip.outcome} />
+                            </td>
+                            <td>
+                              {vehicleName(trip.vehicleId)}
+                              <small>
+                                {trip.driverId
+                                  ? driverName(trip.driverId)
+                                  : "No driver recorded"}
+                              </small>
+                            </td>
+                            <td>
+                              {formatDistanceVariance(trip)}
+                              <small>
+                                {trip.distanceVariancePercent >= 0 ? "+" : ""}
+                                {trip.distanceVariancePercent.toFixed(1)}%
+                              </small>
+                            </td>
+                            <td>
+                              <ul className="dispatch-trip-issues">
+                                {trip.issues
+                                  .filter(
+                                    (issue) =>
+                                      issueFilter === "all" ||
+                                      issue.code === issueFilter,
+                                  )
+                                  .map((issue, index) => (
+                                    <li
+                                      className={issue.severity}
+                                      key={`${issue.code}-${index}`}
+                                    >
+                                      {issue.message}
+                                    </li>
+                                  ))}
+                              </ul>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={<ShieldCheck />}
+                    title={
+                      report.trips.some((trip) => trip.issues.length)
+                        ? "No trips match this issue filter"
+                        : "No trip exceptions recorded"
+                    }
+                    detail="Late arrivals, distance variance, non-delivered outcomes, and operator notes appear here for follow-up."
+                  />
+                )}
+              </Panel>
             </div>
           ) : (
             <EmptyState
@@ -4293,6 +4633,7 @@ export function EnterpriseOperationsPage() {
           <DispatchPerformancePanel
             jobs={pageState.jobs}
             drivers={drivers}
+            vehicles={fleet.vehicles}
           />
         </>
       ) : null}
